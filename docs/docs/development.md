@@ -98,7 +98,7 @@ Pre-mutation events (`AccountRenameEvent`, `AccountDeleteEvent`, `BalanceChangeE
 
 Notes:
 
-- Runtime libraries load through the `libraries:` section in `plugin.yml`.
+- Runtime libraries load through the `libraries:` section in `plugin.yml`, generated from the `compileOnly` coordinates in `build.gradle.kts` at build time.
 - The build patches VaultUnlocked module metadata back to Java 21.
 - `stress-addon/` is included only when the directory exists.
 
