@@ -16,6 +16,7 @@
 
 import org.gradle.api.artifacts.ComponentMetadataContext
 import org.gradle.api.artifacts.ComponentMetadataRule
+import org.gradle.api.artifacts.ExternalModuleDependency
 import org.gradle.api.attributes.java.TargetJvmVersion
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 
@@ -63,7 +64,7 @@ dependencies {
     compileOnly("io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT")
     compileOnly("net.milkbowl.vault:VaultUnlockedAPI:2.20")
     compileOnly("me.clip:placeholderapi:2.12.3")
-    compileOnly("org.xerial:sqlite-jdbc:3.53.4.0")
+    compileOnly("org.xerial:sqlite-jdbc:3.54.1.0")
     compileOnly("com.h2database:h2:2.5.252")
     implementation("org.bstats:bstats-bukkit:3.2.1")
     implementation("dev.faststats.metrics:bukkit:0.30.1")
@@ -71,27 +72,51 @@ dependencies {
     compileOnly("com.mysql:mysql-connector-j:9.7.0") {
         exclude(group = "com.google.protobuf") // only needed for X Protocol (mysqlx://), not standard JDBC
     }
-    compileOnly("org.mariadb.jdbc:mariadb-java-client:3.5.10")
-    compileOnly("org.postgresql:postgresql:42.7.13")
+    compileOnly("org.mariadb.jdbc:mariadb-java-client:3.5.11")
+    compileOnly("org.postgresql:postgresql:42.7.15")
 
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter-api")
-    testImplementation("org.mockito:mockito-junit-jupiter:5.24.0")
+    testImplementation("org.mockito:mockito-junit-jupiter:5.25.0")
     testImplementation("io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT")
     testImplementation("net.milkbowl.vault:VaultUnlockedAPI:2.20")
     testImplementation("me.clip:placeholderapi:2.12.3")
     testImplementation("com.zaxxer:HikariCP:7.1.0")
     testRuntimeOnly("com.mysql:mysql-connector-j:9.7.0")
-    testRuntimeOnly("org.mariadb.jdbc:mariadb-java-client:3.5.10")
-    testRuntimeOnly("org.postgresql:postgresql:42.7.13")
+    testRuntimeOnly("org.mariadb.jdbc:mariadb-java-client:3.5.11")
+    testRuntimeOnly("org.postgresql:postgresql:42.7.15")
     testRuntimeOnly("com.h2database:h2:2.5.252")
-    testRuntimeOnly("org.xerial:sqlite-jdbc:3.53.4.0")
+    testRuntimeOnly("org.xerial:sqlite-jdbc:3.54.1.0")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 
     components {
         withModule<VaultJvmFix>("net.milkbowl.vault:VaultUnlockedAPI")
     }
+}
+
+// Paper downloads these coordinates at runtime via plugin.yml, while the build uses compileOnly.
+// Derive the plugin.yml `libraries` block from the declared compileOnly versions so a dependency
+// bump (Dependabot only edits this file) can never desync the descriptor.
+val runtimeLibraryCoordinates = listOf(
+    "com.zaxxer:HikariCP",
+    "org.xerial:sqlite-jdbc",
+    "com.h2database:h2",
+    "com.mysql:mysql-connector-j",
+    "org.mariadb.jdbc:mariadb-java-client",
+    "org.postgresql:postgresql",
+)
+
+val runtimeLibraryVersions = configurations.named("compileOnly").get().dependencies
+    .withType<ExternalModuleDependency>()
+    .associate { "${it.group}:${it.name}" to it.version }
+
+val runtimeLibrariesYaml = runtimeLibraryCoordinates.joinToString("\n") { coordinate ->
+    val version = runtimeLibraryVersions[coordinate]
+    check(!version.isNullOrBlank()) {
+        "plugin.yml runtime library $coordinate has no versioned compileOnly dependency in build.gradle.kts"
+    }
+    "  - $coordinate:$version"
 }
 
 tasks.test {
@@ -129,7 +154,7 @@ if (providers.environmentVariable("JITPACK").orNull == "true") {
 }
 
 tasks.processResources {
-    val props = mapOf("version" to version)
+    val props = mapOf("version" to version, "libraries" to runtimeLibrariesYaml)
     inputs.properties(props)
     filteringCharset = "UTF-8"
     filesMatching("plugin.yml") {

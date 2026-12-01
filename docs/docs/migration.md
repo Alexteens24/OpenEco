@@ -80,6 +80,8 @@ File: `plugins/OpenEcoMigrator/config.yml` — `target-currency` and optional `p
 
 Built into OpenEco. Uses `storage.mysql` (or mariadb/postgresql) connection settings in config.
 
+Storage migrations run in the background: the command reports that it started, and the result is printed when the copy finishes. Only one storage migration can run at a time.
+
 | Command | Description |
 |---|---|
 | `/openecomigrate sqlitetomysql --scan` | Count rows in local SQLite and remote MySQL |

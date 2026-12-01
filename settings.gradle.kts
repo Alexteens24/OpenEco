@@ -14,6 +14,14 @@
  * limitations under the License.
  */
 
+pluginManagement {
+	repositories {
+		gradlePluginPortal()
+		// Fallback for plugin classpath artifacts (e.g. kotlin-stdlib) when the portal mirror hiccups.
+		mavenCentral()
+	}
+}
+
 plugins {
 	id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
 }

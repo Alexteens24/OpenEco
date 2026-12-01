@@ -26,6 +26,20 @@ interface EventDispatcher {
     void dispatch(Event event);
 
     /**
+     * Dispatches a notification for a change that was already applied. Unlike {@link #dispatch},
+     * a listener failure must not surface as an operation failure: the balances have already
+     * moved, and a caller that sees an exception would reasonably retry and apply the change
+     * twice.
+     */
+    default void dispatchNotification(Event event) {
+        try {
+            dispatch(event);
+        } catch (RuntimeException ignored) {
+            // Test dispatchers have no logger; the production override logs the failure.
+        }
+    }
+
+    /**
      * Runs an economy operation on the dispatcher thread (the server primary thread in
      * production). Account monitors must only ever be acquired on that thread: an operation
      * that holds a monitor while blocking for the primary thread to run an event would

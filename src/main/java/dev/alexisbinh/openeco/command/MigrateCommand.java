@@ -39,6 +39,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 public final class MigrateCommand implements CommandExecutor, TabCompleter {
@@ -58,6 +59,7 @@ public final class MigrateCommand implements CommandExecutor, TabCompleter {
     private final OpenEcoPlugin plugin;
     private final AccountService service;
     private final Messages messages;
+    private final AtomicBoolean storageMigrationRunning = new AtomicBoolean();
 
     public MigrateCommand(OpenEcoPlugin plugin, AccountService service) {
         this(plugin, service, plugin != null ? plugin.getMessages() : null);
@@ -98,7 +100,7 @@ public final class MigrateCommand implements CommandExecutor, TabCompleter {
         }
 
         if (STORAGE_SOURCES.contains(source)) {
-            return handleStorage(sender, source, scan, dryRun, overwrite);
+            return handleStorageAsync(sender, source, scan, dryRun, overwrite);
         }
 
         if (!EconomyMigrationInvoker.isAvailable()) {
@@ -122,6 +124,36 @@ public final class MigrateCommand implements CommandExecutor, TabCompleter {
         return true;
     }
 
+    /**
+     * Storage migration copies every account and transaction through JDBC, which can take
+     * minutes on large databases. Running that on the main thread froze the entire server;
+     * it now runs on the async scheduler and only the replies hop back to the main thread.
+     */
+    private boolean handleStorageAsync(CommandSender sender, String source,
+                                       boolean scan, boolean dryRun, boolean overwrite) {
+        if (!storageMigrationRunning.compareAndSet(false, true)) {
+            sender.sendMessage(MM.deserialize("<red>A storage migration is already running."));
+            return true;
+        }
+        sender.sendMessage(MM.deserialize("<gray>Storage migration started; the result will be reported when it finishes."));
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            try {
+                handleStorage(sender, source, scan, dryRun, overwrite);
+            } finally {
+                storageMigrationRunning.set(false);
+            }
+        });
+        return true;
+    }
+
+    private void reply(CommandSender sender, Component message) {
+        try {
+            plugin.getServer().getGlobalRegionScheduler().run(plugin, task -> sender.sendMessage(message));
+        } catch (IllegalStateException ignored) {
+            // Plugin disabled while the migration was running; nothing left to report to.
+        }
+    }
+
     private boolean handleStorage(CommandSender sender, String source,
                                   boolean scan, boolean dryRun, boolean overwrite) {
         try {
@@ -130,7 +162,7 @@ public final class MigrateCommand implements CommandExecutor, TabCompleter {
             }
             return handleMysqlToSqlite(sender, scan, dryRun, overwrite);
         } catch (Exception e) {
-            sender.sendMessage(migrationFailed(e.getMessage()));
+            reply(sender, migrationFailed(e.getMessage()));
             plugin.getLogger().severe("Storage migration failed: " + e.getMessage());
             return true;
         }
@@ -140,12 +172,12 @@ public final class MigrateCommand implements CommandExecutor, TabCompleter {
                                         boolean dryRun, boolean overwrite) throws Exception {
         DatabaseDialect active = activeDialect();
         if (!active.isLocal() && !usesBackupSource()) {
-            sender.sendMessage(MM.deserialize(
+            reply(sender, MM.deserialize(
                     "<red>Active storage is already remote. Configure storage.migration.source-* for a local backup file."));
             return true;
         }
         if (active == DatabaseDialect.MYSQL && !usesBackupSource()) {
-            sender.sendMessage(MM.deserialize(
+            reply(sender, MM.deserialize(
                     "<red>Already using MySQL. Use <white>/openecomigrate mysqltosqlite <red>to export locally."));
             return true;
         }
@@ -165,7 +197,7 @@ public final class MigrateCommand implements CommandExecutor, TabCompleter {
                                           boolean dryRun, boolean overwrite) throws Exception {
         DatabaseDialect active = activeDialect();
         if (active.isLocal() && !usesBackupSource()) {
-            sender.sendMessage(MM.deserialize(
+            reply(sender, MM.deserialize(
                     "<red>Active storage is already local. Use <white>/openecomigrate sqlitetomysql <red>to upload to MySQL."));
             return true;
         }
@@ -192,11 +224,11 @@ public final class MigrateCommand implements CommandExecutor, TabCompleter {
                                           boolean overwrite) throws Exception {
         StorageMigrationStats sourceStats = StorageMigrator.scan(source);
         if (scan) {
-            sender.sendMessage(MM.deserialize("<gold>Source <gray>(" + source.dialect().name().toLowerCase(Locale.ROOT) + "<gray>): <white>"
+            reply(sender, MM.deserialize("<gold>Source <gray>(" + source.dialect().name().toLowerCase(Locale.ROOT) + "<gray>): <white>"
                     + sourceStats.accounts() + " <gray>account(s), <white>"
                     + sourceStats.transactions() + " <gray>transaction(s)"));
             StorageMigrationStats targetStats = StorageMigrator.scan(target);
-            sender.sendMessage(MM.deserialize("<gold>Target <gray>(" + targetDialect.name().toLowerCase(Locale.ROOT) + "<gray>): <white>"
+            reply(sender, MM.deserialize("<gold>Target <gray>(" + targetDialect.name().toLowerCase(Locale.ROOT) + "<gray>): <white>"
                     + targetStats.accounts() + " <gray>account(s), <white>"
                     + targetStats.transactions() + " <gray>transaction(s)"));
             return true;
@@ -205,13 +237,13 @@ public final class MigrateCommand implements CommandExecutor, TabCompleter {
         service.flushDirty();
         StorageMigrationReport report = StorageMigrator.migrate(source, target, targetDialect, dryRun, overwrite);
         String mode = dryRun ? "<yellow>(dry-run)" : "<green>(completed)";
-        sender.sendMessage(MM.deserialize("<gold>Storage migration " + mode));
-        sender.sendMessage(MM.deserialize("<gray>Accounts: <white>" + report.accountsCopied()));
-        sender.sendMessage(MM.deserialize("<gray>Transactions: <white>" + report.transactionsCopied()));
+        reply(sender, MM.deserialize("<gold>Storage migration " + mode));
+        reply(sender, MM.deserialize("<gray>Accounts: <white>" + report.accountsCopied()));
+        reply(sender, MM.deserialize("<gray>Transactions: <white>" + report.transactionsCopied()));
         if (!report.errors().isEmpty()) {
-            sender.sendMessage(MM.deserialize("<red>Errors:"));
+            reply(sender, MM.deserialize("<red>Errors:"));
             for (String error : report.errors()) {
-                sender.sendMessage(migrationErrorLine(error));
+                reply(sender, migrationErrorLine(error));
             }
             return true;
         }
@@ -219,7 +251,7 @@ public final class MigrateCommand implements CommandExecutor, TabCompleter {
             String hint = targetDialect == DatabaseDialect.MYSQL
                     ? "storage.type: mysql"
                     : "storage.type: sqlite";
-            sender.sendMessage(MM.deserialize("<green>Migration finished. Set <white>" + hint + " <green>in config.yml, then restart."));
+            reply(sender, MM.deserialize("<green>Migration finished. Set <white>" + hint + " <green>in config.yml, then restart."));
         }
         return true;
     }

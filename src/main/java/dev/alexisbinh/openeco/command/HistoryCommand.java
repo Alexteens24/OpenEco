@@ -353,8 +353,8 @@ public class HistoryCommand implements CommandExecutor, TabCompleter {
 
         if (args.length == 2 && (args[0].equalsIgnoreCase("self")
                 || !sender.hasPermission("openeco.command.history.others")
-                || service.findByName(args[0]).isPresent()
-                || isPageNumber(args[0]))) {
+                || isPageNumber(args[0])
+                || accountRefersToKnownPlayer(args[0]))) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
             return service.getCurrencyIds().stream()
                     .filter(id -> id.toLowerCase(Locale.ROOT).startsWith(prefix))
@@ -371,6 +371,14 @@ public class HistoryCommand implements CommandExecutor, TabCompleter {
         }
 
         return Collections.emptyList();
+    }
+
+    /** Tab completion runs on the primary thread; a cold name lookup would block it on JDBC. */
+    private boolean accountRefersToKnownPlayer(String name) {
+        if (!service.isLazyAccountModeEnabled()) {
+            return service.findByName(name).isPresent();
+        }
+        return service.isAccountNameCached(name) || !service.isAccountNameKnownMissing(name);
     }
 
     private static boolean isPageNumber(String value) {
