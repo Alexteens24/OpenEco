@@ -480,7 +480,7 @@ public class AccountService {
             createdEvent = new AccountCreateEvent(id, validatedName, currentConfig.startingBalance());
         }
 
-        eventDispatcher.dispatch(createdEvent);
+        eventDispatcher.dispatchNotification(createdEvent);
         return CreateAccountStatus.CREATED;
     }
 
@@ -564,7 +564,7 @@ public class AccountService {
                 markAllLeaderboardsDirty();
             }
         }
-        eventDispatcher.dispatch(new AccountRenamedEvent(id, event.getOldName(), validatedName));
+        eventDispatcher.dispatchNotification(new AccountRenamedEvent(id, event.getOldName(), validatedName));
         return RenameAccountStatus.RENAMED;
     }
 
@@ -592,42 +592,47 @@ public class AccountService {
             return DeleteAccountStatus.FAILED;
         }
 
-        synchronized (persistenceLock) {
-            AccountRecord record = getOrLoadLiveRecord(id);
-            if (record == null) return DeleteAccountStatus.NOT_FOUND;
-            Long previousPayTime;
+        // flushLock serializes the destructive phase with autosave: without it, a flush that
+        // snapshotted this record before it was removed could upsert the row after
+        // repository.delete() and resurrect the deleted account.
+        synchronized (flushLock) {
+            synchronized (persistenceLock) {
+                AccountRecord record = getOrLoadLiveRecord(id);
+                if (record == null) return DeleteAccountStatus.NOT_FOUND;
+                Long previousPayTime;
 
-            synchronized (accountIdentityLock) {
-                synchronized (record) {
-                    if (!hasLiveRecord(id, record)) {
-                        return DeleteAccountStatus.NOT_FOUND;
+                synchronized (accountIdentityLock) {
+                    synchronized (record) {
+                        if (!hasLiveRecord(id, record)) {
+                            return DeleteAccountStatus.NOT_FOUND;
+                        }
+                        if (!accountRegistry.remove(id, record)) {
+                            return DeleteAccountStatus.FAILED;
+                        }
+                        previousPayTime = lastPayTime.remove(id);
                     }
-                    if (!accountRegistry.remove(id, record)) {
+
+                    if (!transactionHistoryService.waitForDrain()) {
+                        restoreDeletedAccount(id, record, previousPayTime);
                         return DeleteAccountStatus.FAILED;
                     }
-                    previousPayTime = lastPayTime.remove(id);
-                }
 
-                if (!transactionHistoryService.waitForDrain()) {
-                    restoreDeletedAccount(id, record, previousPayTime);
-                    return DeleteAccountStatus.FAILED;
+                    try {
+                        repository.delete(id);
+                    } catch (SQLException e) {
+                        restoreDeletedAccount(id, record, previousPayTime);
+                        log.severe("Failed to delete account " + id + ": " + e.getMessage());
+                        return DeleteAccountStatus.FAILED;
+                    }
+                    accountIdentityVersion.incrementAndGet();
                 }
-
-                try {
-                    repository.delete(id);
-                } catch (SQLException e) {
-                    restoreDeletedAccount(id, record, previousPayTime);
-                    log.severe("Failed to delete account " + id + ": " + e.getMessage());
-                    return DeleteAccountStatus.FAILED;
-                }
-                accountIdentityVersion.incrementAndGet();
+                markAllLeaderboardsDirty();
             }
-            markAllLeaderboardsDirty();
         }
         // Dispatched outside persistenceLock: an off-main dispatch blocks for the primary
         // thread, and holding the lock while doing so can stall every login and account
         // creation behind it.
-        eventDispatcher.dispatch(new AccountDeletedEvent(id, event.getPlayerName(), event.getBalance()));
+        eventDispatcher.dispatchNotification(new AccountDeletedEvent(id, event.getPlayerName(), event.getBalance()));
         return DeleteAccountStatus.DELETED;
     }
 
@@ -1375,10 +1380,15 @@ public class AccountService {
     public void maintainAccountCache() {
         if (!lazyAccountMode) return;
         int evicted;
-        synchronized (persistenceLock) {
-            long expiry = lazyCacheEnabled ? lazyCacheExpireNanos : 0L;
-            int maximumSize = lazyCacheEnabled ? lazyCacheMaximumSize : 0;
-            evicted = accountRegistry.evict(expiry, maximumSize);
+        // Every path that clears a record's dirty flag runs under flushLock, so holding it
+        // here means an evictable record was truly persisted; otherwise a flush that already
+        // snapshotted the record could lose the write when the record leaves the registry.
+        synchronized (flushLock) {
+            synchronized (persistenceLock) {
+                long expiry = lazyCacheEnabled ? lazyCacheExpireNanos : 0L;
+                int maximumSize = lazyCacheEnabled ? lazyCacheMaximumSize : 0;
+                evicted = accountRegistry.evict(expiry, maximumSize);
+            }
         }
         long cutoff = System.nanoTime() - NEGATIVE_CACHE_TTL_NANOS;
         missingAccounts.entrySet().removeIf(entry -> entry.getValue() < cutoff);

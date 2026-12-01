@@ -161,8 +161,8 @@ public class OpenEcoLegacyEconomyProvider implements Economy {
         return service.createAccount(player.getUniqueId(), name);
     }
 
-    @Override public boolean createPlayerAccount(String playerName, String worldName) { return false; }
-    @Override public boolean createPlayerAccount(OfflinePlayer player, String worldName) { return false; }
+    @Override public boolean createPlayerAccount(String playerName, String worldName) { return createPlayerAccount(playerName); }
+    @Override public boolean createPlayerAccount(OfflinePlayer player, String worldName) { return createPlayerAccount(player); }
 
     // ── Bank operations (unsupported) ─────────────────────────────────────────
 

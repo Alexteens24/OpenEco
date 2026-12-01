@@ -27,6 +27,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Level;
 
 final class BukkitEventDispatcher implements EventDispatcher {
 
@@ -57,6 +58,17 @@ final class BukkitEventDispatcher implements EventDispatcher {
             }
         }));
         await(dispatched, scheduled, "economy event");
+    }
+
+    @Override
+    public void dispatchNotification(Event event) {
+        try {
+            dispatch(event);
+        } catch (RuntimeException error) {
+            plugin.getLogger().log(Level.SEVERE, "A listener failed while handling "
+                    + event.getClass().getSimpleName()
+                    + " after the economy change was already applied; the change stands.", error);
+        }
     }
 
     /**
