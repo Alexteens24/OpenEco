@@ -25,7 +25,7 @@ provides:
 
 libraries:
   - com.zaxxer:HikariCP:7.1.0
-  - org.xerial:sqlite-jdbc:3.53.4.0
+  - org.xerial:sqlite-jdbc:3.54.1.0
   - com.h2database:h2:2.5.252
   - com.mysql:mysql-connector-j:9.7.0
   - org.mariadb.jdbc:mariadb-java-client:3.5.11
