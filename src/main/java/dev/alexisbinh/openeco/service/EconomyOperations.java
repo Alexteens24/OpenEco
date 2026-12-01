@@ -214,7 +214,7 @@ final class EconomyOperations {
                     source, null, currency.id()));
             completedEvent = new BalanceChangedEvent(id, before, newBalance, BalanceChangeEvent.Reason.GIVE, currency.id());
         }
-            eventDispatcher.dispatch(completedEvent);
+            eventDispatcher.dispatchNotification(completedEvent);
             leaderboardDirtyMarker.accept(currency.id());
             return success(scaled, completedEvent.getNewBalance());
         }
@@ -287,7 +287,7 @@ final class EconomyOperations {
                     TransactionType.TAKE, null, id, scaled, before, newBalance, System.currentTimeMillis(), null, null, currency.id()));
             completedEvent = new BalanceChangedEvent(id, before, newBalance, BalanceChangeEvent.Reason.TAKE, currency.id());
         }
-            eventDispatcher.dispatch(completedEvent);
+            eventDispatcher.dispatchNotification(completedEvent);
             leaderboardDirtyMarker.accept(currency.id());
             return success(scaled, completedEvent.getNewBalance());
         }
@@ -359,7 +359,7 @@ final class EconomyOperations {
                     TransactionType.SET, null, id, scaled, before, scaled, System.currentTimeMillis(), null, null, currency.id()));
             completedEvent = new BalanceChangedEvent(id, before, scaled, BalanceChangeEvent.Reason.SET, currency.id());
         }
-            eventDispatcher.dispatch(completedEvent);
+            eventDispatcher.dispatchNotification(completedEvent);
             leaderboardDirtyMarker.accept(currency.id());
             return success(scaled, completedEvent.getNewBalance());
         }
@@ -420,7 +420,7 @@ final class EconomyOperations {
                     System.currentTimeMillis(), null, null, currency.id()));
             completedEvent = new BalanceChangedEvent(id, before, startingBalance, BalanceChangeEvent.Reason.RESET, currency.id());
         }
-            eventDispatcher.dispatch(completedEvent);
+            eventDispatcher.dispatchNotification(completedEvent);
             leaderboardDirtyMarker.accept(currency.id());
             return success(startingBalance, completedEvent.getNewBalance());
         }
@@ -716,8 +716,8 @@ final class EconomyOperations {
                         toId, toBefore, toAfter, BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id());
             }
         }
-            eventDispatcher.dispatch(fromChangedEvent);
-            eventDispatcher.dispatch(toChangedEvent);
+            eventDispatcher.dispatchNotification(fromChangedEvent);
+            eventDispatcher.dispatchNotification(toChangedEvent);
             leaderboardDirtyMarker.accept(currency.id());
             return DirectTransferResult.success(scaled, fromChangedEvent.getNewBalance(), toChangedEvent.getNewBalance());
         }
@@ -846,10 +846,10 @@ final class EconomyOperations {
                         currency.id());
             }
         }
-            eventDispatcher.dispatch(completedEvent);
-            eventDispatcher.dispatch(new BalanceChangedEvent(fromId, completedEvent.getFromBalanceBefore(),
+            eventDispatcher.dispatchNotification(completedEvent);
+            eventDispatcher.dispatchNotification(new BalanceChangedEvent(fromId, completedEvent.getFromBalanceBefore(),
                         completedEvent.getFromBalanceAfter(), BalanceChangeEvent.Reason.PAY_SENT, currency.id()));
-            eventDispatcher.dispatch(new BalanceChangedEvent(toId, completedEvent.getToBalanceBefore(),
+            eventDispatcher.dispatchNotification(new BalanceChangedEvent(toId, completedEvent.getToBalanceBefore(),
                         completedEvent.getToBalanceAfter(), BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id()));
             leaderboardDirtyMarker.accept(currency.id());
             return PayResult.success(scaled, received, tax);
@@ -1029,16 +1029,23 @@ final class EconomyOperations {
             leaderboardDirtyMarker.accept(from.id());
             leaderboardDirtyMarker.accept(to.id());
 
+            BalanceChangedEvent fromChanged;
+            BalanceChangedEvent toChanged;
+            BigDecimal fromFinal;
+            BigDecimal toFinal;
             synchronized (record) {
-                eventDispatcher.dispatch(new BalanceChangedEvent(
-                        id, fromBefore, record.getBalance(from.id()),
-                        BalanceChangeEvent.Reason.EXCHANGE_OUT, from.id()));
-                eventDispatcher.dispatch(new BalanceChangedEvent(
-                        id, toBefore, record.getBalance(to.id()),
-                        BalanceChangeEvent.Reason.EXCHANGE_IN, to.id()));
-                return ExchangeResult.success(debited, credited,
-                        record.getBalance(from.id()), record.getBalance(to.id()));
+                fromFinal = record.getBalance(from.id());
+                toFinal = record.getBalance(to.id());
+                fromChanged = new BalanceChangedEvent(
+                        id, fromBefore, fromFinal, BalanceChangeEvent.Reason.EXCHANGE_OUT, from.id());
+                toChanged = new BalanceChangedEvent(
+                        id, toBefore, toFinal, BalanceChangeEvent.Reason.EXCHANGE_IN, to.id());
             }
+            // Dispatched outside the record monitor: an off-main dispatch blocks for the
+            // primary thread, which may itself be waiting for this monitor.
+            eventDispatcher.dispatchNotification(fromChanged);
+            eventDispatcher.dispatchNotification(toChanged);
+            return ExchangeResult.success(debited, credited, fromFinal, toFinal);
         }
     }
 }

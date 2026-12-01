@@ -190,9 +190,17 @@ class OpenEcoLegacyEconomyProviderTest {
     }
 
     @Test
-    void worldSpecificAccountCreationReturnsFalseWhenWorldAccountsAreUnsupported() {
-        assertFalse(provider.createPlayerAccount("Alice", "world"));
-        assertFalse(provider.createPlayerAccount(player, "world"));
-        verify(service, never()).createAccount(any(UUID.class), anyString());
+    void worldSpecificAccountCreationDelegatesToGlobalAccount() {
+        UUID playerId = UUID.randomUUID();
+
+        provider = new OpenEcoLegacyEconomyProvider(service, name -> Optional.of(player));
+
+        when(player.getUniqueId()).thenReturn(playerId);
+        when(player.getName()).thenReturn("Alice");
+        when(service.createAccount(playerId, "Alice")).thenReturn(true);
+
+        assertTrue(provider.createPlayerAccount("Alice", "world"));
+        assertTrue(provider.createPlayerAccount(player, "world"));
+        verify(service, org.mockito.Mockito.times(2)).createAccount(playerId, "Alice");
     }
 }

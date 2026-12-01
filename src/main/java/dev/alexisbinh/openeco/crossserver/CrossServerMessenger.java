@@ -107,9 +107,35 @@ public class CrossServerMessenger implements PluginMessageListener {
             case "refresh" -> {
                 UUID id = playerId;
                 plugin.getServer().getAsyncScheduler().runNow(plugin,
-                        task -> service.refreshAccount(id));
+                        task -> refreshFromProxy(id));
             }
             default -> { /* unknown command — ignore */ }
         }
+    }
+
+    /**
+     * A refresh deferred by an in-flight flush or a local mutation would leave this server
+     * serving the pre-switch balance, so retry briefly before giving up with a warning.
+     */
+    private void refreshFromProxy(UUID id) {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            AccountService.RefreshStatus status = service.refreshAccount(id);
+            if (status != AccountService.RefreshStatus.DEFERRED_IN_USE
+                    && status != AccountService.RefreshStatus.DEFERRED_DIRTY) {
+                if (status == AccountService.RefreshStatus.FAILED) {
+                    log.warning("Cross-server refresh for " + id
+                            + " failed; this server may serve a stale balance until the next refresh.");
+                }
+                return;
+            }
+            try {
+                Thread.sleep(50L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        log.warning("Cross-server refresh for " + id
+                + " stayed deferred after retries; the balance may be stale until the next refresh.");
     }
 }
