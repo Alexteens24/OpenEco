@@ -28,7 +28,7 @@ libraries:
   - org.xerial:sqlite-jdbc:3.53.4.0
   - com.h2database:h2:2.5.252
   - com.mysql:mysql-connector-j:9.7.0
-  - org.mariadb.jdbc:mariadb-java-client:3.5.10
+  - org.mariadb.jdbc:mariadb-java-client:3.5.11
   - org.postgresql:postgresql:42.7.13
 
 depend:
