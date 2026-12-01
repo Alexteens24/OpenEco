@@ -40,8 +40,9 @@ softdepend:
 channels:
   - openeco:sync
 
-load-before:
+loadbefore:
   - ShopGUIPlus
+  - eco
 
 commands:
   balance:
