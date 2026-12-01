@@ -1,0 +1,72 @@
+# Copyright 2026 alexisbinh
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Dependabot Automerge
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+jobs:
+  automerge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot-')
+    runs-on: ubuntu-latest
+    steps:
+      # Runs on the default branch after CI passes; never checks out or executes PR code.
+      - name: Squash-merge non-major Dependabot PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          pr_json=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open \
+            --json number,headRefOid,body,author)
+          if [ "$(jq 'length' <<<"$pr_json")" -ne 1 ]; then
+            echo "No single open pull request tracks $BRANCH; nothing to do."
+            exit 0
+          fi
+          pr=$(jq -r '.[0].number' <<<"$pr_json")
+          author=$(jq -r '.[0].author.login' <<<"$pr_json")
+          head_sha=$(jq -r '.[0].headRefOid' <<<"$pr_json")
+          if [ "$author" != "app/dependabot" ]; then
+            echo "PR #$pr is not authored by Dependabot; skipping."
+            exit 0
+          fi
+          if [ "$head_sha" != "$HEAD_SHA" ]; then
+            echo "PR #$pr head moved past the inspected CI run; skipping stale run."
+            exit 0
+          fi
+          update_types=$(jq -r '.[0].body // ""' <<<"$pr_json" \
+            | sed -n 's/^[[:space:]]*update-type:[[:space:]]*//p')
+          if [ -z "$update_types" ]; then
+            echo "No update-type metadata found in PR #$pr; skipping."
+            exit 0
+          fi
+          if grep -q 'semver-major' <<<"$update_types"; then
+            echo "PR #$pr contains a semver-major update; leaving it for manual review."
+            exit 0
+          fi
+          gh pr merge "$pr" --repo "$REPO" --squash
+          echo "Merged Dependabot PR #$pr."
