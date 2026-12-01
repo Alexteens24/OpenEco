@@ -47,7 +47,6 @@ updates:
         patterns:
           - "com.gradleup.shadow"
           - "org.gradle.toolchains.foojay-resolver-convention"
-        group-by: dependency-name
       gradle-patch-minor:
         applies-to: version-updates
         patterns:
@@ -60,7 +59,6 @@ updates:
         update-types:
           - "minor"
           - "patch"
-        group-by: dependency-name
       gradle-majors:
         applies-to: version-updates
         patterns:
@@ -72,7 +70,6 @@ updates:
           - "me.clip:placeholderapi"
         update-types:
           - "major"
-        group-by: dependency-name
     ignore:
       # Paper/Velocity API versions are bumped manually with server targets.
       - dependency-name: "io.papermc.paper:paper-api"

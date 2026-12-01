@@ -16,6 +16,7 @@
 
 import org.gradle.api.artifacts.ComponentMetadataContext
 import org.gradle.api.artifacts.ComponentMetadataRule
+import org.gradle.api.artifacts.ExternalModuleDependency
 import org.gradle.api.attributes.java.TargetJvmVersion
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 
@@ -94,6 +95,30 @@ dependencies {
     }
 }
 
+// Paper downloads these coordinates at runtime via plugin.yml, while the build uses compileOnly.
+// Derive the plugin.yml `libraries` block from the declared compileOnly versions so a dependency
+// bump (Dependabot only edits this file) can never desync the descriptor.
+val runtimeLibraryCoordinates = listOf(
+    "com.zaxxer:HikariCP",
+    "org.xerial:sqlite-jdbc",
+    "com.h2database:h2",
+    "com.mysql:mysql-connector-j",
+    "org.mariadb.jdbc:mariadb-java-client",
+    "org.postgresql:postgresql",
+)
+
+val runtimeLibraryVersions = configurations.named("compileOnly").get().dependencies
+    .withType<ExternalModuleDependency>()
+    .associate { "${it.group}:${it.name}" to it.version }
+
+val runtimeLibrariesYaml = runtimeLibraryCoordinates.joinToString("\n") { coordinate ->
+    val version = runtimeLibraryVersions[coordinate]
+    check(!version.isNullOrBlank()) {
+        "plugin.yml runtime library $coordinate has no versioned compileOnly dependency in build.gradle.kts"
+    }
+    "  - $coordinate:$version"
+}
+
 tasks.test {
     useJUnitPlatform()
 }
@@ -129,7 +154,7 @@ if (providers.environmentVariable("JITPACK").orNull == "true") {
 }
 
 tasks.processResources {
-    val props = mapOf("version" to version)
+    val props = mapOf("version" to version, "libraries" to runtimeLibrariesYaml)
     inputs.properties(props)
     filteringCharset = "UTF-8"
     filesMatching("plugin.yml") {
