@@ -14,6 +14,8 @@ It keeps account state in memory for fast local use, and can optionally do proxy
 - Multi-currency support with Vault v1 and VaultUnlocked v2 providers
 - PlaceholderAPI expansion (optional)
 - Transaction history with optional retention pruning
+- `/pay` rules: cooldown, tax burned or routed to a treasury account, confirmation threshold, minimum amount
+- Offline payment summaries when players return
 - Optional cross-server handoff via Velocity proxy addon
 
 ## Requirements

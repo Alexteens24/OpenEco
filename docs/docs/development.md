@@ -13,9 +13,9 @@ For the public addon-facing contract, read [Addon API](/docs/api). Server owners
 | `src/main/java/.../service/` | Core business logic, registry, cache, history |
 | `src/main/java/.../storage/` | JDBC repository and dialect-specific schema |
 | `src/main/java/.../economy/` | VaultUnlocked v2 and legacy Vault v1 adapters |
-| `src/main/java/.../command/` | Bukkit command handlers |
+| `src/main/java/.../command/` | Paper Brigadier command handlers |
 | `src/main/java/.../event/` | Bukkit events |
-| `src/main/java/.../listener/` | Player join/quit sync logic |
+| `src/main/java/.../listener/` | Player join/quit sync and offline payment notifications |
 | `src/main/java/.../placeholder/` | PlaceholderAPI expansion |
 | `enhancements-addon/` | Interest, pay limits, perm caps, exchange |
 | `migrator-addon/` | Economy plugin import |
@@ -27,7 +27,7 @@ For the public addon-facing contract, read [Addon API](/docs/api). Server owners
 
 1. Save default config.
 2. Resolve storage backend and open `JdbcAccountRepository`.
-3. Create `AccountService`, preload account batches, and build initial leaderboard snapshots.
+3. Create `AccountService`, preload account batches, prepare the treasury account, and build initial leaderboard snapshots.
 4. Load message templates.
 5. Register `OpenEcoApi` in Bukkit's `ServicesManager`.
 6. Register VaultUnlocked v2 and legacy Vault v1 providers.
@@ -36,7 +36,7 @@ For the public addon-facing contract, read [Addon API](/docs/api). Server owners
 
 If storage open or initial account load fails, the plugin disables itself.
 
-`reloadSettings()` reloads config and messages, then restarts autosave, leaderboard refresh, and prune schedules.
+`reloadSettings()` reloads config and messages, prepares the treasury account, then restarts autosave, leaderboard refresh, and prune schedules.
 
 `onDisable()` cancels schedulers, unregisters services, drains history, flushes dirty state, and closes JDBC.
 
@@ -54,7 +54,7 @@ OpenEco is an in-memory economy with single-JVM authority and JDBC persistence.
 
 ### AccountService
 
-Orchestration layer: account lifecycle, history reads, leaderboard reads, config snapshots.
+Orchestration layer: account lifecycle, history reads, leaderboard reads, config snapshots, treasury preparation.
 
 ### EconomyOperations
 

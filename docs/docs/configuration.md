@@ -184,9 +184,45 @@ Cooldown between `/pay` uses in seconds. `0` disables cooldown.
 Percentage of the sent amount deducted as tax. `0.0` disables tax.
 </ConfigProperty>
 
+<ConfigProperty name="tax-destination" value="burn" type="string">
+Where the tax goes: `burn` removes it from the economy, `treasury` credits it to the account named by `treasury-account-name`. If the treasury account is missing, frozen, or at `max-balance`, the tax is burned for that payment instead.
+</ConfigProperty>
+
+<ConfigProperty name="treasury-account-name" value="Server-Treasury" type="string">
+Display name of the server-owned treasury account (max 16 characters). The account is created automatically, starts at zero, is hidden from `/baltop` and tab completion, and cannot be renamed, deleted, or frozen.
+</ConfigProperty>
+
+<ConfigProperty name="confirm-above" value="0" type="number">
+Payments of at least this amount require a second confirmation: the first attempt shows a clickable confirm button, and repeating the same command before it expires also confirms. `0` disables confirmation.
+</ConfigProperty>
+
+<ConfigProperty name="confirm-timeout-seconds" value="30" type="number">
+How long a pending `/pay` confirmation stays valid before the player must start over.
+</ConfigProperty>
+
 <ConfigProperty name="min-amount" value="0.01" type="number">
 Minimum amount per `/pay` transaction. `0` means no minimum.
 </ConfigProperty>
+
+</ConfigGroup>
+
+<ConfigGroup name="notifications">
+
+<ConfigGroup name="offline-payments">
+
+<ConfigProperty name="enabled" value="true" type="boolean">
+Show a summary of payments a player received while offline the next time they join.
+</ConfigProperty>
+
+<ConfigProperty name="max-lines" value="5" type="number">
+Maximum number of payments listed individually in the summary. The rest are collapsed into a count.
+</ConfigProperty>
+
+<ConfigProperty name="max-age-days" value="30" type="number">
+Ignore offline payments older than this many days.
+</ConfigProperty>
+
+</ConfigGroup>
 
 </ConfigGroup>
 
@@ -290,7 +326,17 @@ account-loading:
 pay:
   cooldown-seconds: 0
   tax-percent: 0.0
+  tax-destination: burn
+  treasury-account-name: "Server-Treasury"
+  confirm-above: 0
+  confirm-timeout-seconds: 30
   min-amount: 0.01
+
+notifications:
+  offline-payments:
+    enabled: true
+    max-lines: 5
+    max-age-days: 30
 
 baltop:
   page-size: 10

@@ -22,6 +22,10 @@ Dirty account snapshots flush on the autosave interval and on normal shutdown.
 
 Transaction history is written on a dedicated single-thread executor. Before a dirty balance batch is persisted, OpenEco waits for older queued history writes so persisted balances do not outrun their audit trail.
 
+### Treasury and tax routing
+
+With `pay.tax-destination: treasury`, pay tax is credited to a hidden system account instead of being removed from the economy. The account uses a fixed UUID, starts at zero, receives no starting balance, and is kept in sync with `pay.treasury-account-name` at startup and reload. It is excluded from leaderboards, account counts, and tab completion, and cannot be renamed, deleted, or frozen. If the treasury account is unavailable, frozen, or above the currency cap, tax on that payment falls back to burn.
+
 ### Baltop cache
 
 Eager mode uses lightweight per-currency snapshots. Lazy mode flushes dirty balances on the configured refresh interval and queries leaderboard pages/ranks from the database, avoiding an all-account leaderboard copy in RAM.

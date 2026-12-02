@@ -13,7 +13,7 @@ View the richest players. Supports pagination and an optional currency filter. R
 </CommandRow>
 
 <CommandRow commands="/pay <player> <amount> [currency]" permission="openeco.command.pay">
-Send money to another player. Respects pay cooldown, transfer tax, and minimum transaction limits from the config.
+Send money to another player. Respects pay cooldown, transfer tax (burned or routed to the treasury account), confirmation threshold, and minimum transaction limits from the config. Payments at or above `pay.confirm-above` show a clickable confirm button first; running the same command again within `pay.confirm-timeout-seconds` confirms as well.
 </CommandRow>
 
 <CommandRow commands="/history [self|player] [page] [currency]" aliases="txhistory, ecohistory" permission="openeco.command.history">
@@ -66,6 +66,10 @@ Does not replace a restart after changing storage backends or `cross-server.enab
 `/economy` is an alias for `/eco`.
 :::
 
+::: tip Treasury account
+The account named by `pay.treasury-account-name` is a system account. It does not appear in `/baltop` or tab completion, and `/eco delete`, `/eco freeze`, `/eco unfreeze`, and `/eco rename` refuse to modify it. `/eco give`, `/eco take`, and `/eco set` still work if you need to adjust it manually.
+:::
+
 ## Migration command
 
 <CommandRow commands="/openecomigrate" permission="openeco.migrator.admin">
@@ -100,4 +104,4 @@ Useful after direct database edits or when debugging a suspected stale balance.
 2. Refreshes message templates.
 3. Restarts autosave and history prune schedulers.
 
-Storage type, cross-server mode, and account load strategy still require a full server restart.
+Storage type, cross-server mode, the `commands` section, and account load strategy still require a full server restart.

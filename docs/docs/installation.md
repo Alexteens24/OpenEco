@@ -47,7 +47,8 @@ Review these sections in `plugins/OpenEco/config.yml` before launch:
 | `currencies` | Default currency and definitions |
 | `storage` | Backend type and connection settings |
 | `persistence.autosave-interval-seconds` | Background flush frequency |
-| `pay` | Cooldown, tax, minimum amount |
+| `pay` | Cooldown, tax rate and destination, confirmation threshold, minimum amount |
+| `notifications.offline-payments` | Offline payment summary on join |
 | `history.retention-days` | `-1` keeps all history |
 | `messages` | MiniMessage chat strings |
 
@@ -59,6 +60,8 @@ These cannot be changed safely with `/eco reload` alone:
 
 - `storage.type` and database file names
 - Remote database connection targets
+- `commands` (command names, aliases, and enabled flags)
+- `account-loading.mode` and `account-loading.lazy.cache.enabled`
 - `cross-server.enabled`
 
 ## Network mode

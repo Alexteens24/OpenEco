@@ -67,6 +67,8 @@ persistence:
 pay:
   cooldown-seconds: 0          # Usually 0-5
   tax-percent: 0.0             # Usually 0.0-5.0
+  tax-destination: burn        # burn removes tax; treasury banks it
+  confirm-above: 0             # e.g. 1000 to confirm large payments
   min-amount: 0.01             # Usually 0.01-1.00
 
 baltop:
@@ -86,6 +88,8 @@ account-loading:
 
 - Lower `persistence.autosave-interval-seconds` reduces worst-case balance loss after an unclean stop.
 - `pay.min-amount` helps prevent spammy micro-transfers.
+- `pay.confirm-above` adds a click-to-confirm step for large payments. Set it when accidental large transfers are a real risk; leave it at `0` on servers where a confirm prompt would just add friction.
+- `pay.tax-destination: treasury` keeps tax inside the economy on a hidden server account instead of burning it. The account is excluded from `/baltop` and cannot be deleted, frozen, or renamed.
 - `history.retention-days: -1` keeps all history; positive values prune in the background.
 - Start with `account-loading.mode: eager`. For large long-lived datasets, stage `lazy` mode and monitor cold DB latency. Keep `account-loading.lazy.cache.enabled: true` for a bounded hot set, or disable it when minimizing retained clean records matters more than repeated database reads.
 

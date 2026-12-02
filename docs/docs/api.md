@@ -24,7 +24,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly("com.github.Alexteens24:OpenEco:v1.6.1")
+    compileOnly("com.github.Alexteens24:OpenEco:v1.7.0")
 }
 ```
 
@@ -36,6 +36,16 @@ Add OpenEco as a dependency in `plugin.yml`:
 
 ```yaml
 depend: [OpenEco]
+```
+
+For a Paper plugin using `paper-plugin.yml`:
+
+```yaml
+dependencies:
+  server:
+    OpenEco:
+      load: AFTER
+      required: true
 ```
 
 Resolve through Bukkit:
@@ -136,12 +146,12 @@ OpenEco uses result objects for normal business-rule failures (insufficient fund
 | Method | Result |
 |---|---|
 | `getRules()` | `EconomyRulesSnapshot` |
-
-`EconomyRulesSnapshot.balTopRefreshIntervalMs()` exposes the background leaderboard refresh interval. The legacy `balTopCacheTtlMs()` accessor remains available for binary compatibility.
 | `getCurrencyInfo()` / `getCurrencyInfo(String)` | `CurrencyInfo` |
 | `getCurrencies()` | `List<CurrencyInfo>` |
 | `hasCurrency(String)` | `boolean` |
 | `format(BigDecimal)` / `format(BigDecimal, String)` | `String` |
+
+`EconomyRulesSnapshot.balTopRefreshIntervalMs()` exposes the background leaderboard refresh interval. The legacy `balTopCacheTtlMs()` accessor remains available for binary compatibility.
 
 ## Bukkit events
 

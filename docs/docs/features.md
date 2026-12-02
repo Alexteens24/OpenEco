@@ -8,6 +8,7 @@ OpenEco is built around a simple operational model: one server authority per acc
 - **Batched account loading** — accounts preload into memory in bounded batches so hot-path operations never query storage.
 - **Multi-currency support** — define currencies under `currencies.definitions.*` with per-currency decimals, starting balances, and max caps.
 - **Transaction history** — balance changes and payments are recorded; optional retention pruning.
+- **Offline payment notifications** — when a player joins, they see which payments arrived while they were away.
 - **Account administration** — freeze, unfreeze, rename, delete, and reset accounts from `/eco`.
 
 ## Integrations
@@ -38,13 +39,15 @@ Plugin developers can integrate directly through `OpenEcoApi` registered in Bukk
 | Send money | `/pay <player> <amount> [currency]` |
 | Transaction history | `/history [player] [page] [currency]` |
 
-Pay supports configurable cooldown, tax percentage, and minimum amount. Baltop uses lightweight snapshots refreshed in the background.
+Pay supports configurable cooldown, tax percentage, minimum amount, and a confirmation threshold for large transfers. Tax is burned by default, or credited to a server-run treasury account when `pay.tax-destination: treasury`. Baltop uses lightweight snapshots refreshed in the background.
 
 ## Admin tools
 
 `/eco` provides give, take, set, reset, delete, freeze, unfreeze, rename, and reload subcommands. `/openecomigrate` handles economy plugin imports and storage backend migrations.
 
-`/eco reload` refreshes messages and most runtime rules. Storage backend changes and `cross-server.enabled` require a restart.
+The treasury account used for tax routing is a system account: it is hidden from `/baltop` and tab completion, and `/eco delete`, `/eco freeze`, `/eco unfreeze`, and `/eco rename` refuse to modify it.
+
+`/eco reload` refreshes messages and most runtime rules. Storage backend changes, the `commands` section, `cross-server.enabled`, and `account-loading` changes require a restart.
 
 ## Optional addons
 
