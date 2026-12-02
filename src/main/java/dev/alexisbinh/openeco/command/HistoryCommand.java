@@ -23,9 +23,8 @@ import dev.alexisbinh.openeco.service.AccountService;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import org.bukkit.command.Command;
-import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
-import org.bukkit.command.TabCompleter;
+import org.bukkit.command.TabExecutor;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.NotNull;
@@ -42,7 +41,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
-public class HistoryCommand implements CommandExecutor, TabCompleter {
+public class HistoryCommand implements TabExecutor {
 
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter
             .ofPattern("yyyy-MM-dd HH:mm")

@@ -16,67 +16,56 @@
 
 package dev.alexisbinh.openeco.command;
 
-import org.bukkit.Server;
-import org.bukkit.command.Command;
-import org.bukkit.command.PluginCommand;
-import org.bukkit.command.SimpleCommandMap;
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.tree.LiteralCommandNode;
+import io.papermc.paper.command.brigadier.BasicCommand;
+import io.papermc.paper.command.brigadier.CommandRegistrationFlag;
+import io.papermc.paper.command.brigadier.CommandSourceStack;
+import io.papermc.paper.command.brigadier.Commands;
+import io.papermc.paper.plugin.configuration.PluginMeta;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabExecutor;
 import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.plugin.Plugin;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Constructor;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
- * Runs against a real {@link SimpleCommandMap}, because the interesting behaviour is what is
- * left behind in it: {@code Command#unregister} alone does not remove a command's entries.
+ * Runs against a fake {@link Commands} that mirrors Paper's registration semantics:
+ * the main label plus {@code <namespace>:<label>} and both forms for every alias.
  */
 class CommandConfiguratorTest {
 
-    private static final Map<String, List<String>> DEFAULTS = Map.of(
-            "balance", List.of("bal", "money"),
-            "baltop", List.of("balancetop", "moneytop"),
-            "pay", List.of(),
-            "eco", List.of("economy"),
-            "history", List.of("txhistory", "ecohistory"),
-            "openecomigrate", List.of());
+    private static final List<String> IDS =
+            List.of("balance", "baltop", "pay", "eco", "history", "openecomigrate");
 
-    private SimpleCommandMap map;
-    private Map<String, PluginCommand> commands;
+    private FakeCommands commands;
     private final List<String> warnings = new ArrayList<>();
     private Logger log;
 
     @BeforeEach
-    void setUp() throws Exception {
-        map = new SimpleCommandMap(mock(Server.class), new java.util.HashMap<>());
-        Plugin plugin = mock(Plugin.class);
-        Constructor<PluginCommand> constructor = PluginCommand.class.getDeclaredConstructor(String.class, Plugin.class);
-        constructor.setAccessible(true);
-
-        // What Bukkit does with the commands declared in plugin.yml, before onEnable runs.
-        commands = new LinkedHashMap<>();
-        for (Map.Entry<String, List<String>> entry : DEFAULTS.entrySet()) {
-            PluginCommand command = constructor.newInstance(entry.getKey(), plugin);
-            command.setAliases(entry.getValue());
-            map.register("openeco", command);
-            commands.put(entry.getKey(), command);
-        }
-
+    void setUp() {
+        commands = new FakeCommands("openeco");
         log = Logger.getAnonymousLogger();
         log.setUseParentHandlers(false);
         log.addHandler(new Handler() {
@@ -97,24 +86,32 @@ class CommandConfiguratorTest {
         });
     }
 
-    private void apply(String yaml) throws Exception {
+    private void register(String yaml) throws Exception {
         YamlConfiguration config = new YamlConfiguration();
         config.loadFromString(yaml);
-        CommandConfigurator.apply(config, map, commands, "openeco", log);
+        Map<String, CommandBridge> bridges = new LinkedHashMap<>();
+        for (String id : IDS) {
+            bridges.put(id, new CommandBridge(id, mock(TabExecutor.class)));
+        }
+        CommandConfigurator.registerCommands(commands, config, "openeco", bridges, log);
     }
 
     @Test
-    void missingSectionKeepsEveryDefault() throws Exception {
-        apply("pay:\n  cooldown: 0\n");
+    void missingSectionRegistersEveryDefault() throws Exception {
+        register("pay:\n  cooldown: 0\n");
 
-        assertSame(commands.get("pay"), map.getCommand("pay"));
-        assertSame(commands.get("balance"), map.getCommand("bal"));
-        assertTrue(warnings.isEmpty());
+        assertRegistered("balance", "bal", "money");
+        assertRegistered("baltop", "balancetop", "moneytop");
+        assertRegistered("pay");
+        assertRegistered("eco", "economy");
+        assertRegistered("history", "txhistory", "ecohistory");
+        assertRegistered("openecomigrate");
+        assertTrue(warnings.isEmpty(), () -> "unexpected warnings: " + warnings);
     }
 
     @Test
     void shippedDefaultsChangeNothing() throws Exception {
-        apply("""
+        register("""
                 commands:
                   fallback-prefix: openeco
                   balance: {enabled: true, name: balance, aliases: [bal, money]}
@@ -122,57 +119,50 @@ class CommandConfiguratorTest {
                   eco: {enabled: true, name: eco, aliases: [economy]}
                 """);
 
-        for (Map.Entry<String, PluginCommand> entry : commands.entrySet()) {
-            assertSame(entry.getValue(), map.getCommand(entry.getKey()));
-            assertSame(entry.getValue(), map.getCommand("openeco:" + entry.getKey()));
-        }
-        assertSame(commands.get("eco"), map.getCommand("economy"));
-        assertTrue(warnings.isEmpty());
+        assertRegistered("balance", "bal", "money");
+        assertRegistered("pay");
+        assertRegistered("eco", "economy");
+        assertTrue(warnings.isEmpty(), () -> "unexpected warnings: " + warnings);
     }
 
     @Test
     void renamedCommandReplacesTheOldNameAndAliases() throws Exception {
-        apply("""
+        register("""
                 commands:
                   balance:
                     name: money2
                     aliases: [m2]
                 """);
 
-        PluginCommand balance = commands.get("balance");
-        assertSame(balance, map.getCommand("money2"));
-        assertSame(balance, map.getCommand("m2"));
-        assertSame(balance, map.getCommand("openeco:money2"));
-        // The leftovers are the actual risk: the old label and its aliases must be gone.
-        assertNull(map.getCommand("balance"));
-        assertNull(map.getCommand("bal"));
-        assertNull(map.getCommand("money"));
-        assertNull(map.getCommand("openeco:balance"));
-        // Untouched commands are still there.
-        assertSame(commands.get("pay"), map.getCommand("pay"));
+        assertRegistered("money2", "m2");
+        assertFalse(commands.registered.containsKey("balance"));
+        assertFalse(commands.registered.containsKey("bal"));
+        assertFalse(commands.registered.containsKey("money"));
+        assertFalse(commands.registered.containsKey("openeco:balance"));
+        assertRegistered("pay");
     }
 
     @Test
-    void missingAliasesKeepThePluginYmlDefaults() throws Exception {
-        apply("commands:\n  balance:\n    name: wallet\n");
+    void missingAliasesKeepTheDefaults() throws Exception {
+        register("commands:\n  balance:\n    name: wallet\n");
 
-        assertSame(commands.get("balance"), map.getCommand("wallet"));
-        assertSame(commands.get("balance"), map.getCommand("bal"));
+        assertRegistered("wallet", "bal");
+        assertFalse(commands.registered.containsKey("balance"));
     }
 
     @Test
-    void disabledCommandIsRemovedCompletely() throws Exception {
-        apply("commands:\n  eco:\n    enabled: false\n");
+    void disabledCommandIsSkippedCompletely() throws Exception {
+        register("commands:\n  eco:\n    enabled: false\n");
 
-        assertNull(map.getCommand("eco"));
-        assertNull(map.getCommand("economy"));
-        assertNull(map.getCommand("openeco:eco"));
-        assertSame(commands.get("pay"), map.getCommand("pay"));
+        for (String label : List.of("eco", "economy", "openeco:eco", "openeco:economy")) {
+            assertFalse(commands.registered.containsKey(label), label);
+        }
+        assertRegistered("pay");
     }
 
     @Test
     void commandsCanSwapNames() throws Exception {
-        apply("""
+        register("""
                 commands:
                   pay:
                     name: eco
@@ -182,23 +172,25 @@ class CommandConfiguratorTest {
                     aliases: []
                 """);
 
-        assertSame(commands.get("pay"), map.getCommand("eco"));
-        assertSame(commands.get("eco"), map.getCommand("pay"));
+        assertRegistered("eco");
+        assertRegistered("pay");
         assertTrue(warnings.isEmpty(), () -> "unexpected warnings: " + warnings);
     }
 
     @Test
-    void customFallbackPrefixReplacesTheDefaultOne() throws Exception {
-        apply("commands:\n  fallback-prefix: MyEco\n");
+    void customFallbackPrefixAddsAnExtraLongForm() throws Exception {
+        register("commands:\n  fallback-prefix: MyEco\n");
 
-        assertSame(commands.get("pay"), map.getCommand("myeco:pay"));
-        assertNull(map.getCommand("openeco:pay"));
-        assertSame(commands.get("pay"), map.getCommand("pay"));
+        assertTrue(commands.registered.containsKey("myeco:pay"), "custom long form missing");
+        assertTrue(commands.registered.containsKey("myeco:bal"), "custom alias long form missing");
+        assertTrue(commands.registered.containsKey("openeco:pay"), "plugin namespace form missing");
+        assertRegistered("pay");
+        assertTrue(warnings.isEmpty(), () -> "unexpected warnings: " + warnings);
     }
 
     @Test
     void invalidNamesFallBackToTheDefaultAndWarn() throws Exception {
-        apply("""
+        register("""
                 commands:
                   pay:
                     name: "bad name!"
@@ -206,33 +198,130 @@ class CommandConfiguratorTest {
                     aliases: [ok, "no:colon", ""]
                 """);
 
-        assertSame(commands.get("pay"), map.getCommand("pay"));
-        assertSame(commands.get("balance"), map.getCommand("ok"));
-        assertNull(map.getCommand("no:colon"));
+        assertRegistered("pay");
+        assertTrue(commands.registered.containsKey("ok"));
+        assertFalse(commands.registered.containsKey("no:colon"));
         assertEquals(3, warnings.size(), () -> "warnings: " + warnings);
     }
 
     @Test
     void leadingSlashAndUpperCaseAreAccepted() throws Exception {
-        apply("commands:\n  pay:\n    name: \"/Send\"\n");
+        register("commands:\n  pay:\n    name: \"/Send\"\n");
 
-        assertSame(commands.get("pay"), map.getCommand("send"));
+        assertRegistered("send");
+        assertFalse(commands.registered.containsKey("pay"));
     }
 
     @Test
     void nameTakenByAnotherPluginWarnsButKeepsTheNamespacedForm() throws Exception {
-        Command other = new Command("send") {
+        BasicCommand other = new BasicCommand() {
             @Override
-            public boolean execute(org.bukkit.command.CommandSender sender, String label, String[] args) {
-                return true;
+            public void execute(CommandSourceStack source, String[] args) {
             }
         };
-        map.register("other", other);
+        commands.registered.put("send", other);
 
-        apply("commands:\n  pay:\n    name: send\n");
+        register("commands:\n  pay:\n    name: send\n");
 
-        assertSame(other, map.getCommand("send"));
-        assertNotNull(map.getCommand("openeco:send"));
+        assertSame(other, commands.registered.get("send"));
+        assertTrue(commands.registered.containsKey("openeco:send"));
         assertTrue(warnings.stream().anyMatch(w -> w.contains("already taken")), () -> "warnings: " + warnings);
+    }
+
+    @Test
+    void bridgeDelegatesExecutionAndSuggestions() {
+        CommandSender sender = mock(CommandSender.class);
+        CommandSourceStack source = mock(CommandSourceStack.class);
+        when(source.getSender()).thenReturn(sender);
+        TabExecutor executor = mock(TabExecutor.class);
+        when(executor.onTabComplete(any(), any(), any(), any())).thenReturn(List.of("Alex"));
+        CommandBridge bridge = new CommandBridge("wallet", executor);
+
+        bridge.asBasicCommand().execute(source, new String[]{"Alex"});
+        verify(executor).onCommand(sender, bridge, "wallet", new String[]{"Alex"});
+
+        Collection<String> suggestions = bridge.asBasicCommand().suggest(source, new String[]{"Al"});
+        assertEquals(List.of("Alex"), suggestions);
+        verify(executor).onTabComplete(sender, bridge, "wallet", new String[]{"Al"});
+    }
+
+    @Test
+    void bridgeTurnsNullCompletionsIntoAnEmptyList() {
+        TabExecutor executor = mock(TabExecutor.class);
+        when(executor.onTabComplete(any(), any(), any(), any())).thenReturn(null);
+        CommandBridge bridge = new CommandBridge("pay", executor);
+
+        Collection<String> suggestions = bridge.asBasicCommand().suggest(
+                mock(CommandSourceStack.class), new String[0]);
+        assertTrue(suggestions.isEmpty());
+    }
+
+    private void assertRegistered(String name, String... aliases) {
+        assertTrue(commands.registered.containsKey(name), name);
+        assertTrue(commands.registered.containsKey("openeco:" + name), "openeco:" + name);
+        for (String alias : aliases) {
+            assertTrue(commands.registered.containsKey(alias), alias);
+            assertTrue(commands.registered.containsKey("openeco:" + alias), "openeco:" + alias);
+        }
+    }
+
+    private static final class FakeCommands implements Commands {
+
+        private final String namespace;
+        private final CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+        private final Map<String, BasicCommand> registered = new LinkedHashMap<>();
+
+        private FakeCommands(String namespace) {
+            this.namespace = namespace;
+        }
+
+        @Override
+        public CommandDispatcher<CommandSourceStack> getDispatcher() {
+            return dispatcher;
+        }
+
+        @Override
+        public Set<String> register(LiteralCommandNode<CommandSourceStack> node, String permission,
+                                    Collection<String> aliases) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Set<String> register(PluginMeta pluginMeta, LiteralCommandNode<CommandSourceStack> node,
+                                    String permission, Collection<String> aliases) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Set<String> registerWithFlags(PluginMeta pluginMeta, LiteralCommandNode<CommandSourceStack> node,
+                                             String permission, Collection<String> aliases,
+                                             Set<CommandRegistrationFlag> flags) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Set<String> register(PluginMeta pluginMeta, String label, String permission,
+                                    Collection<String> aliases, BasicCommand command) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Set<String> register(String label, String permission, Collection<String> aliases,
+                                    BasicCommand command) {
+            Set<String> added = new LinkedHashSet<>();
+            add(label, command, added);
+            add(namespace + ":" + label, command, added);
+            for (String alias : aliases) {
+                add(alias, command, added);
+                add(namespace + ":" + alias, command, added);
+            }
+            return added;
+        }
+
+        private void add(String label, BasicCommand command, Set<String> added) {
+            if (registered.putIfAbsent(label, command) == null) {
+                added.add(label);
+            }
+        }
     }
 }

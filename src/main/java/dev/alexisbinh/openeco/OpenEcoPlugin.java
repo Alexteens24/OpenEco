@@ -32,6 +32,7 @@ import dev.alexisbinh.openeco.storage.RemoteStorageDataSource;
 import com.zaxxer.hikari.pool.HikariPool;
 import dev.faststats.bukkit.BukkitContext;
 import dev.faststats.data.Metric;
+import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.milkbowl.vault2.economy.Economy;
 import org.bstats.bukkit.Metrics;
@@ -45,7 +46,9 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.sql.SQLException;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
@@ -150,26 +153,7 @@ public class OpenEcoPlugin extends JavaPlugin {
         registerLegacyEconomy(service);
 
         // ── Commands ──────────────────────────────────────────────────────────
-        BalanceCommand balance = new BalanceCommand(this, service, messages);
-        getCommand("balance").setExecutor(balance);
-        getCommand("balance").setTabCompleter(balance);
-        BalTopCommand balTop = new BalTopCommand(this, service, messages);
-        getCommand("baltop").setExecutor(balTop);
-        getCommand("baltop").setTabCompleter(balTop);
-        PayCommand pay = new PayCommand(this, service, messages);
-        getCommand("pay").setExecutor(pay);
-        getCommand("pay").setTabCompleter(pay);
-        EcoCommand eco = new EcoCommand(service, this, messages);
-        getCommand("eco").setExecutor(eco);
-        getCommand("eco").setTabCompleter(eco);
-        HistoryCommand history = new HistoryCommand(service, this, messages);
-        getCommand("history").setExecutor(history);
-        getCommand("history").setTabCompleter(history);
-        MigrateCommand migrate = new MigrateCommand(this, service, messages);
-        getCommand("openecomigrate").setExecutor(migrate);
-        getCommand("openecomigrate").setTabCompleter(migrate);
-        // Must come after the lookups above: getCommand() resolves by name, which a rename changes.
-        CommandConfigurator.apply(this);
+        registerCommands();
 
         // ── Listener ──────────────────────────────────────────────────────────
         getServer().getPluginManager().registerEvents(
@@ -209,6 +193,20 @@ public class OpenEcoPlugin extends JavaPlugin {
         startFastStats(dialect);
 
         getLogger().info("openeco enabled. Backend: " + dialect.name().toLowerCase());
+    }
+
+    private void registerCommands() {
+        Map<String, CommandBridge> commands = new LinkedHashMap<>();
+        commands.put("balance", new CommandBridge("balance", new BalanceCommand(this, service, messages)));
+        commands.put("baltop", new CommandBridge("baltop", new BalTopCommand(this, service, messages)));
+        commands.put("pay", new CommandBridge("pay", new PayCommand(this, service, messages)));
+        commands.put("eco", new CommandBridge("eco", new EcoCommand(service, this, messages)));
+        commands.put("history", new CommandBridge("history", new HistoryCommand(service, this, messages)));
+        commands.put("openecomigrate",
+                new CommandBridge("openecomigrate", new MigrateCommand(this, service, messages)));
+        getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event ->
+                CommandConfigurator.registerCommands(event.registrar(), getConfig(),
+                        getPluginMeta().getName(), commands, getLogger()));
     }
 
     public boolean reloadSettings() {

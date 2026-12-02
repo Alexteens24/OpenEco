@@ -17,52 +17,39 @@ version: "${version}"
 main: dev.alexisbinh.openeco.OpenEcoPlugin
 description: "Just a simple economy plugin"
 api-version: '1.20'
-folia-supported: true
 authors:
   - alexisbinh
+folia-supported: true
 provides:
   - OpenEco
+loader: dev.alexisbinh.openeco.OpenEcoLoader
 
-# Generated at build time from the compileOnly coordinates in build.gradle.kts.
-libraries:
-${libraries}
+# Exposes this plugin's classes to legacy (plugin.yml) plugins, which the bundled
+# OpenEco addons need to resolve dev.alexisbinh.openeco.api.* at compile and runtime.
+has-open-classloader: true
 
-depend:
-  - Vault
-
-softdepend:
-  - PlaceholderAPI
-
-channels:
-  - openeco:sync
-
-loadbefore:
-  - ShopGUIPlus
-  - eco
-
-commands:
-  balance:
-    description: Check your or another player's balance
-    usage: /balance [player] [currency]
-    aliases: [bal, money]
-  baltop:
-    description: View the richest players
-    usage: /baltop [page] [currency]
-    aliases: [balancetop, moneytop]
-  pay:
-    description: Pay another player
-    usage: /pay <player> <amount> [currency]
-  eco:
-    description: Economy administration
-    usage: /eco <give|take|set|reset|delete|freeze|unfreeze|rename|reload> <player> [amount] [currency]
-    aliases: [economy]
-  history:
-    description: View transaction history
-    usage: /history [self|player] [page] [currency]
-    aliases: [txhistory, ecohistory]
-  openecomigrate:
-    description: Import economy plugin data or migrate OpenEco storage backends
-    usage: /openecomigrate <source> [--scan] [--dry-run] [--overwrite]
+# Vault is loaded AFTER OpenEco so that every plugin depending on Vault (and therefore
+# enabling after it) sees the Economy service registered in OpenEco's onEnable.
+# A legacy loadbefore: Vault is not possible: loadbefore only orders plugins that do not
+# depend on each other, and consumers enable only after Vault itself.
+dependencies:
+  server:
+    Vault:
+      load: AFTER
+      required: true
+      join-classpath: true
+    PlaceholderAPI:
+      load: BEFORE
+      required: false
+      join-classpath: true
+    ShopGUIPlus:
+      load: AFTER
+      required: false
+      join-classpath: false
+    eco:
+      load: AFTER
+      required: false
+      join-classpath: true
 
 permissions:
   openeco.admin:

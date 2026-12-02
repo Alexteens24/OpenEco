@@ -43,12 +43,12 @@ Output paths:
 | Requirement | Notes |
 |---|---|
 | Java 21 | Server and build toolchain |
-| Paper 1.20.5+ or Folia 1.21+ | `folia-supported: true` in plugin.yml |
+| Paper 1.20.5+ or Folia 1.21+ | Paper plugin (`paper-plugin.yml`); Spigot is not supported |
 | Vault or VaultUnlocked | Hard dependency — plugin name must be `Vault` |
 | PlaceholderAPI | Optional — placeholders register automatically |
 
 ::: tip VaultUnlocked on Paper
-Paper exposes VaultUnlocked under the plugin name `Vault`. OpenEco's `depend: [Vault]` in plugin.yml works with both Vault and VaultUnlocked.
+Paper exposes VaultUnlocked under the plugin name `Vault`. OpenEco's `Vault` dependency in `paper-plugin.yml` works with both Vault and VaultUnlocked, and loads Vault after OpenEco so Vault consumers see the economy provider at their own enable.
 :::
 
 ## Addon API (developers)

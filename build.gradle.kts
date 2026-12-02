@@ -69,6 +69,8 @@ dependencies {
     implementation("org.bstats:bstats-bukkit:3.2.1")
     implementation("dev.faststats.metrics:bukkit:0.30.1")
     compileOnly("com.zaxxer:HikariCP:7.1.0")
+    // API used by OpenEcoLoader to resolve the runtime libraries (bundled by the server).
+    compileOnly("org.apache.maven.resolver:maven-resolver-api:1.9.18")
     compileOnly("com.mysql:mysql-connector-j:9.7.0") {
         exclude(group = "com.google.protobuf") // only needed for X Protocol (mysqlx://), not standard JDBC
     }
@@ -95,9 +97,9 @@ dependencies {
     }
 }
 
-// Paper downloads these coordinates at runtime via plugin.yml, while the build uses compileOnly.
-// Derive the plugin.yml `libraries` block from the declared compileOnly versions so a dependency
-// bump (Dependabot only edits this file) can never desync the descriptor.
+// Paper resolves these coordinates at runtime via OpenEcoLoader, while the build uses compileOnly.
+// Derive openeco-libraries.txt from the declared compileOnly versions so a dependency bump
+// (Dependabot only edits this file) can never desync the runtime libraries.
 val runtimeLibraryCoordinates = listOf(
     "com.zaxxer:HikariCP",
     "org.xerial:sqlite-jdbc",
@@ -111,12 +113,12 @@ val runtimeLibraryVersions = configurations.named("compileOnly").get().dependenc
     .withType<ExternalModuleDependency>()
     .associate { "${it.group}:${it.name}" to it.version }
 
-val runtimeLibrariesYaml = runtimeLibraryCoordinates.joinToString("\n") { coordinate ->
+val runtimeLibrariesList = runtimeLibraryCoordinates.joinToString("\n") { coordinate ->
     val version = runtimeLibraryVersions[coordinate]
     check(!version.isNullOrBlank()) {
-        "plugin.yml runtime library $coordinate has no versioned compileOnly dependency in build.gradle.kts"
+        "runtime library $coordinate has no versioned compileOnly dependency in build.gradle.kts"
     }
-    "  - $coordinate:$version"
+    "$coordinate:$version"
 }
 
 tasks.test {
@@ -154,10 +156,10 @@ if (providers.environmentVariable("JITPACK").orNull == "true") {
 }
 
 tasks.processResources {
-    val props = mapOf("version" to version, "libraries" to runtimeLibrariesYaml)
+    val props = mapOf("version" to version, "libraries" to runtimeLibrariesList)
     inputs.properties(props)
     filteringCharset = "UTF-8"
-    filesMatching("plugin.yml") {
+    filesMatching(listOf("paper-plugin.yml", "openeco-libraries.txt")) {
         expand(props)
     }
 }

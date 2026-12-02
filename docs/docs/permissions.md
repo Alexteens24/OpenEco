@@ -101,5 +101,5 @@ Use `/ecosync` on the Velocity proxy (OpenEco Proxy addon).
 </BaseTable>
 
 ::: tip Wildcard
-`openeco.admin` is declared in `plugin.yml` with children for all core admin nodes. Grant it to give trusted staff full economy administration access.
+`openeco.admin` is declared in `paper-plugin.yml` with children for all core admin nodes. Grant it to give trusted staff full economy administration access.
 :::
