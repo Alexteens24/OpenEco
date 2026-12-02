@@ -21,6 +21,7 @@ import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.FileConfiguration;
+import org.jetbrains.annotations.Nullable;
 
 public final class Messages {
 
@@ -54,5 +55,14 @@ public final class Messages {
             raw = defaultRaw;
         }
         return MM.deserialize(raw, resolvers);
+    }
+
+    /** A parsed message, or {@code null} when the key is missing or blank. */
+    public @Nullable Component getOrNull(String key) {
+        String raw = config.getString("messages." + key);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        return MM.deserialize(raw);
     }
 }

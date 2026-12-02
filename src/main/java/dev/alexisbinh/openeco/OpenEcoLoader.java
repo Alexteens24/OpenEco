@@ -47,11 +47,21 @@ public final class OpenEcoLoader implements PluginLoader {
     public void classloader(PluginClasspathBuilder classpathBuilder) {
         MavenLibraryResolver resolver = new MavenLibraryResolver();
         resolver.addRepository(new RemoteRepository.Builder(
-                "central", "default", MavenLibraryResolver.MAVEN_CENTRAL_DEFAULT_MIRROR).build());
+                "central", "default", defaultCentralMirror()).build());
         for (String coordinate : loadCoordinates()) {
             resolver.addDependency(new Dependency(new DefaultArtifact(coordinate), null));
         }
         classpathBuilder.addLibrary(resolver);
+    }
+
+    // Paper computes this mirror in its static initializer; older Paper builds lack the
+    // MavenLibraryResolver field entirely, so resolve the same sources ourselves.
+    private static String defaultCentralMirror() {
+        String mirror = System.getenv("PAPER_DEFAULT_CENTRAL_REPOSITORY");
+        if (mirror == null) {
+            mirror = System.getProperty("org.bukkit.plugin.java.LibraryLoader.centralURL");
+        }
+        return mirror != null ? mirror : "https://maven-central.storage-download.googleapis.com/maven2";
     }
 
     private static List<String> loadCoordinates() {

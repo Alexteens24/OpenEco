@@ -20,6 +20,11 @@ import dev.alexisbinh.openeco.Messages;
 import dev.alexisbinh.openeco.service.AccountService;
 import dev.alexisbinh.openeco.service.LeaderboardEntry;
 import dev.alexisbinh.openeco.service.LeaderboardView;
+import dev.alexisbinh.openeco.ui.ChatPagination;
+import dev.alexisbinh.openeco.ui.NavButton;
+import dev.alexisbinh.openeco.ui.PagedPanel;
+import dev.alexisbinh.openeco.ui.UiRouter;
+import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -27,7 +32,9 @@ import org.bukkit.command.TabExecutor;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -36,15 +43,22 @@ public class BalTopCommand implements TabExecutor {
     private final AccountService service;
     private final Messages messages;
     private final JavaPlugin plugin;
+    private final @Nullable UiRouter uiRouter;
 
     public BalTopCommand(AccountService service, Messages messages) {
-        this(null, service, messages);
+        this(null, service, messages, null);
     }
 
     public BalTopCommand(JavaPlugin plugin, AccountService service, Messages messages) {
+        this(plugin, service, messages, null);
+    }
+
+    public BalTopCommand(JavaPlugin plugin, AccountService service, Messages messages,
+                         @Nullable UiRouter uiRouter) {
         this.plugin = plugin;
         this.service = service;
         this.messages = messages;
+        this.uiRouter = uiRouter;
     }
 
     @Override
@@ -94,11 +108,12 @@ public class BalTopCommand implements TabExecutor {
         final int requestedPage = page;
         final int resolvedPageSize = pageSize;
         final String resolvedCurrencyId = currencyId;
+        final String liveName = command.getName();
         if (plugin != null && service.isLazyAccountModeEnabled()) {
             plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
                 try {
                     LeaderboardResult result = loadLeaderboard(resolvedCurrencyId, resolvedPageSize, requestedPage);
-                    dispatchReply(sender, () -> sendLeaderboard(sender, resolvedCurrencyId, result));
+                    dispatchReply(sender, () -> sendLeaderboard(sender, liveName, resolvedCurrencyId, result));
                 } catch (RuntimeException e) {
                     plugin.getLogger().warning("Failed to load leaderboard: " + e.getMessage());
                     dispatchReply(sender, () -> messages.send(sender, "storage-error"));
@@ -107,7 +122,7 @@ public class BalTopCommand implements TabExecutor {
             return true;
         }
 
-        sendLeaderboard(sender, resolvedCurrencyId,
+        sendLeaderboard(sender, liveName, resolvedCurrencyId,
                 loadLeaderboard(resolvedCurrencyId, resolvedPageSize, requestedPage));
         return true;
     }
@@ -127,17 +142,70 @@ public class BalTopCommand implements TabExecutor {
         return new LeaderboardResult(page, totalPages, clampedStart, clampedView);
     }
 
-    private void sendLeaderboard(CommandSender sender, String currencyId, LeaderboardResult result) {
+    private void sendLeaderboard(CommandSender sender, String liveName, String currencyId,
+                                 LeaderboardResult result) {
+        String prevCommand = result.page() > 1
+                ? CommandRefs.runCommand(plugin, liveName, String.valueOf(result.page() - 1), currencyId)
+                : null;
+        String nextCommand = result.page() < result.totalPages()
+                ? CommandRefs.runCommand(plugin, liveName, String.valueOf(result.page() + 1), currencyId)
+                : null;
+
+        if (sender instanceof Player player && uiRouter != null
+                && uiRouter.showBalTop(player, pagedPanel(currencyId, result, prevCommand, nextCommand))) {
+            return;
+        }
         messages.send(sender, "baltop-header",
                 Placeholder.unparsed("page", String.valueOf(result.page())),
                 Placeholder.unparsed("total", String.valueOf(result.totalPages())));
-        for (int i = 0; i < result.view().entries().size(); i++) {
-            LeaderboardEntry entry = result.view().entries().get(i);
-            messages.send(sender, "baltop-entry",
-                    Placeholder.unparsed("rank", String.valueOf(result.start() + i + 1)),
-                    Placeholder.unparsed("player", entry.name()),
-                    Placeholder.unparsed("balance", service.format(entry.balance(), currencyId)));
+        if (result.view().entries().isEmpty()) {
+            messages.send(sender, "baltop-empty");
         }
+        for (int i = 0; i < result.view().entries().size(); i++) {
+            sender.sendMessage(formatEntry(result.view().entries().get(i), result.start() + i + 1, currencyId));
+        }
+        if (sender instanceof Player && uiRouter != null
+                && uiRouter.settings().clickablePagination() && result.totalPages() > 1) {
+            sender.sendMessage(ChatPagination.line(messages, "baltop-nav",
+                    "<prev> <dark_gray>| <next>", prevCommand, nextCommand));
+        }
+    }
+
+    private PagedPanel pagedPanel(String currencyId, LeaderboardResult result,
+                                  @Nullable String prevCommand, @Nullable String nextCommand) {
+        List<Component> lines = new ArrayList<>(result.view().entries().size() + 1);
+        if (result.view().entries().isEmpty()) {
+            lines.add(messages.getOrDefault("baltop-empty", "<gray>No balances to show yet."));
+        } else {
+            lines.add(messages.get("baltop-header",
+                    Placeholder.unparsed("page", String.valueOf(result.page())),
+                    Placeholder.unparsed("total", String.valueOf(result.totalPages()))));
+            for (int i = 0; i < result.view().entries().size(); i++) {
+                lines.add(formatEntry(result.view().entries().get(i), result.start() + i + 1, currencyId));
+            }
+        }
+        return new PagedPanel(
+                messages.getOrDefault("dialog-baltop-title", "<gold><bold>Balance Top</bold></gold>"),
+                lines,
+                result.page(),
+                result.totalPages(),
+                prevCommand == null ? null
+                        : new NavButton(messages.getOrDefault("dialog-prev", "<aqua>« Prev"),
+                                messages.getOrNull("dialog-prev-tooltip"), prevCommand),
+                nextCommand == null ? null
+                        : new NavButton(messages.getOrDefault("dialog-next", "<aqua>Next »"),
+                                messages.getOrNull("dialog-next-tooltip"), nextCommand),
+                uiRouter.settings().closeButton()
+                        ? new NavButton(messages.getOrDefault("dialog-close", "<gray>Close"),
+                                messages.getOrNull("dialog-close-tooltip"), null)
+                        : null);
+    }
+
+    private Component formatEntry(LeaderboardEntry entry, int rank, String currencyId) {
+        return messages.get("baltop-entry",
+                Placeholder.unparsed("rank", String.valueOf(rank)),
+                Placeholder.unparsed("player", entry.name()),
+                Placeholder.unparsed("balance", service.format(entry.balance(), currencyId)));
     }
 
     private void dispatchReply(CommandSender sender, Runnable reply) {

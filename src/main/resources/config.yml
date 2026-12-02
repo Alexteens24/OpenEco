@@ -142,6 +142,32 @@ history:
   # Transactions older than this will be deleted automatically once per day.
   retention-days: -1
 
+ui:
+  dialogs:
+    # Paper dialog menus (Minecraft 1.21.7+) for /balance, /baltop, /history and the
+    # /pay confirmation prompt. Servers without the Dialog API always use chat.
+    enabled: true
+    # Per-command switches. Set one to false to keep chat output for that command
+    # while the other menus stay dialogs.
+    menus:
+      balance: true
+      baltop: true
+      history: true
+      pay: true
+    # Width of every dialog button, in pixels (1-1024).
+    button-width: 100
+    # Buttons per row for menus with several buttons (1-9).
+    button-columns: 2
+    # Whether players can dismiss dialogs with Escape.
+    can-close-with-escape: true
+    # Show the Close button on /balance, /baltop and /history dialogs.
+    close-button: true
+    # Show the History / Top Balances shortcuts on the self /balance dialog.
+    balance-shortcuts: true
+  chat:
+    # Clickable [Prev]/[Next] page links under /baltop and /history chat pages.
+    clickable-pagination: true
+
 commands:
   # Turn commands off or rename them. The defaults below match what OpenEco ships with.
   # Requires a restart to take effect: /eco reload does not re-register commands.
@@ -280,6 +306,34 @@ messages:
   history-exchange-in: "<dark_gray>[<date>] <green>+<amount> <gray>(converted) <gray><note>"
   history-tax: "<dark_gray>[<date>] <green>+<amount> <gray>(tax from <white><counterpart><gray>)"
   history-custom: "<dark_gray>[<date>] <aqua><kind> <yellow><amount> <gray>(<details>)"
+
+  # Dialog menus (Paper 1.21.7+). Titles, buttons and the /pay confirmation body;
+  # <player>, <amount>, <received> and <seconds> match the chat equivalents.
+  dialog-balance-title: "<gold><bold>Balance</bold></gold>"
+  dialog-baltop-title: "<gold><bold>Balance Top</bold></gold>"
+  dialog-history-title: "<gold><bold>Transaction History</bold></gold>"
+  dialog-pay-title: "<gold><bold>Confirm Payment</bold></gold>"
+  dialog-prev: "<aqua>« Prev"
+  dialog-next: "<aqua>Next »"
+  dialog-close: "<gray>Close"
+  dialog-confirm: "<green>Confirm"
+  dialog-cancel: "<red>Cancel"
+  dialog-history-shortcut: "<yellow>History"
+  dialog-baltop-shortcut: "<yellow>Top Balances"
+  pay-confirm-dialog: "<yellow>Send <white><amount> <yellow>to <white><player><yellow>? They receive <white><received><yellow>. <gray>This confirmation expires in <seconds>s."
+  # Hover tooltips for dialog buttons. Set to '' to show no tooltip.
+  dialog-prev-tooltip: ""
+  dialog-next-tooltip: ""
+  dialog-close-tooltip: ""
+  dialog-confirm-tooltip: "<gray>Click to confirm this payment"
+  dialog-cancel-tooltip: ""
+  dialog-history-shortcut-tooltip: ""
+  dialog-baltop-shortcut-tooltip: ""
+
+  # Chat fallback extras: empty leaderboard line and clickable page navigation.
+  baltop-empty: "<gray>No balances to show yet."
+  baltop-nav: "<prev> <dark_gray>| <next>"
+  history-nav: "<prev> <dark_gray>| <next>"
 
   offline-payments-header: "<gold>While you were offline you received <yellow><count> <gold>payment(s):"
   offline-payments-entry: "<dark_gray>[<date>] <green>+<amount> <gray>from <white><player>"

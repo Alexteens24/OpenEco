@@ -29,6 +29,9 @@ import dev.alexisbinh.openeco.storage.AccountRepository;
 import dev.alexisbinh.openeco.storage.DatabaseDialect;
 import dev.alexisbinh.openeco.storage.JdbcAccountRepository;
 import dev.alexisbinh.openeco.storage.RemoteStorageDataSource;
+import dev.alexisbinh.openeco.ui.UiRouter;
+import dev.alexisbinh.openeco.ui.UiSettings;
+import dev.alexisbinh.openeco.ui.UiSupport;
 import com.zaxxer.hikari.pool.HikariPool;
 import dev.faststats.bukkit.BukkitContext;
 import dev.faststats.data.Metric;
@@ -59,6 +62,7 @@ public class OpenEcoPlugin extends JavaPlugin {
     private AccountRepository repository;
     private AccountService service;
     private Messages messages;
+    private UiRouter uiRouter;
     private OpenEcoApi api;
     private ScheduledTask autoSaveTask;
     private ScheduledTask historyPruneTask;
@@ -140,6 +144,14 @@ public class OpenEcoPlugin extends JavaPlugin {
         // ── Messages ──────────────────────────────────────────────────────────
         messages = new Messages(getConfig());
 
+        // ── UI: dialog menus on 1.21.7+, chat everywhere ──────────────────────
+        uiRouter = new UiRouter(getLogger(), UiSettings.from(getConfig()), UiSupport.createPresenter());
+        if (UiSupport.dialogApiAvailable()) {
+            getLogger().info("Paper Dialog API detected; player menus are available.");
+        } else {
+            getLogger().info("Paper Dialog API not available; using chat menus.");
+        }
+
         // ── Public API ────────────────────────────────────────────────────────
         api = new OpenEcoApiImpl(service);
         getServer().getServicesManager().register(
@@ -197,11 +209,15 @@ public class OpenEcoPlugin extends JavaPlugin {
 
     private void registerCommands() {
         Map<String, CommandBridge> commands = new LinkedHashMap<>();
-        commands.put("balance", new CommandBridge("balance", new BalanceCommand(this, service, messages)));
-        commands.put("baltop", new CommandBridge("baltop", new BalTopCommand(this, service, messages)));
-        commands.put("pay", new CommandBridge("pay", new PayCommand(this, service, messages)));
+        commands.put("balance", new CommandBridge("balance",
+                new BalanceCommand(this, service, messages, uiRouter)));
+        commands.put("baltop", new CommandBridge("baltop",
+                new BalTopCommand(this, service, messages, uiRouter)));
+        commands.put("pay", new CommandBridge("pay",
+                new PayCommand(this, service, messages, uiRouter)));
         commands.put("eco", new CommandBridge("eco", new EcoCommand(service, this, messages)));
-        commands.put("history", new CommandBridge("history", new HistoryCommand(service, this, messages)));
+        commands.put("history", new CommandBridge("history",
+                new HistoryCommand(service, this, messages, uiRouter)));
         commands.put("openecomigrate",
                 new CommandBridge("openecomigrate", new MigrateCommand(this, service, messages)));
         getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event ->
@@ -224,6 +240,9 @@ public class OpenEcoPlugin extends JavaPlugin {
         }
         if (messages != null) {
             messages.reload(getConfig());
+        }
+        if (uiRouter != null) {
+            uiRouter.reload(getConfig());
         }
         restartAutoSaveTask();
         restartLeaderboardRefreshTask();

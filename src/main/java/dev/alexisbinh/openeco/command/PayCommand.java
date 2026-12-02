@@ -21,6 +21,9 @@ import dev.alexisbinh.openeco.api.TransferPreviewResult;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.PayResult;
 import dev.alexisbinh.openeco.service.AccountService;
+import dev.alexisbinh.openeco.ui.NavButton;
+import dev.alexisbinh.openeco.ui.PayConfirmPanel;
+import dev.alexisbinh.openeco.ui.UiRouter;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
@@ -32,12 +35,12 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabExecutor;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -46,19 +49,26 @@ public class PayCommand implements TabExecutor {
     private final AccountService service;
     private final Messages messages;
     private final JavaPlugin plugin;
+    private final @Nullable UiRouter uiRouter;
     private final ConcurrentHashMap<UUID, PendingConfirmation> pendingConfirmations = new ConcurrentHashMap<>();
 
     private record PendingConfirmation(UUID targetId, String currencyId, BigDecimal amount, long expiresAt) {
     }
 
     public PayCommand(AccountService service, Messages messages) {
-        this(null, service, messages);
+        this(null, service, messages, null);
     }
 
     public PayCommand(JavaPlugin plugin, AccountService service, Messages messages) {
+        this(plugin, service, messages, null);
+    }
+
+    public PayCommand(JavaPlugin plugin, AccountService service, Messages messages,
+                      @Nullable UiRouter uiRouter) {
         this.plugin = plugin;
         this.service = service;
         this.messages = messages;
+        this.uiRouter = uiRouter;
     }
 
     @Override
@@ -124,9 +134,17 @@ public class PayCommand implements TabExecutor {
             pendingConfirmations.put(payer.getUniqueId(), new PendingConfirmation(
                     target.getId(), currencyId, amount, now + service.getPayConfirmTimeoutMs()));
 
-            String clickCommand = "/" + namespacePrefix() + ":" + command.getName() + " "
-                    + target.getLastKnownName() + " " + amount.toPlainString()
-                    + (args.length == 3 ? " " + args[2] : "");
+            String clickCommand = args.length == 3
+                    ? CommandRefs.runCommand(plugin, command.getName(),
+                            target.getLastKnownName(), amount.toPlainString(), args[2])
+                    : CommandRefs.runCommand(plugin, command.getName(),
+                            target.getLastKnownName(), amount.toPlainString());
+            long timeoutSeconds = Math.max(1L, service.getPayConfirmTimeoutMs() / 1000L);
+            if (uiRouter != null && uiRouter.showPayConfirmation(payer, confirmPanel(
+                    target.getLastKnownName(), currencyId, preview, timeoutSeconds, clickCommand))) {
+                return true;
+            }
+
             Component confirm = Component.text("[Confirm]", NamedTextColor.GREEN, TextDecoration.BOLD)
                     .clickEvent(ClickEvent.runCommand(clickCommand))
                     .hoverEvent(HoverEvent.showText(Component.text("Click to confirm this payment")));
@@ -134,8 +152,7 @@ public class PayCommand implements TabExecutor {
                     Placeholder.unparsed("player", target.getLastKnownName()),
                     Placeholder.unparsed("amount", service.format(preview.sent(), currencyId)),
                     Placeholder.unparsed("received", service.format(preview.received(), currencyId)),
-                    Placeholder.unparsed("seconds",
-                            String.valueOf(Math.max(1L, service.getPayConfirmTimeoutMs() / 1000L))),
+                    Placeholder.unparsed("seconds", String.valueOf(timeoutSeconds)),
                     Placeholder.component("confirm", confirm));
             return true;
         }
@@ -220,16 +237,23 @@ public class PayCommand implements TabExecutor {
         }
     }
 
-    private String namespacePrefix() {
-        if (plugin == null) {
-            return "openeco";
-        }
-        String configured = plugin.getConfig().getString("commands.fallback-prefix", "openeco");
-        String prefix = configured == null ? "" : configured.trim().toLowerCase(Locale.ROOT);
-        if (prefix.startsWith("/")) {
-            prefix = prefix.substring(1);
-        }
-        return prefix.matches("[a-z0-9_-]+") ? prefix : "openeco";
+    private PayConfirmPanel confirmPanel(String targetName, String currencyId,
+                                         TransferPreviewResult preview, long timeoutSeconds,
+                                         String clickCommand) {
+        return new PayConfirmPanel(
+                messages.getOrDefault("dialog-pay-title", "<gold><bold>Confirm Payment</bold></gold>"),
+                messages.getOrDefault("pay-confirm-dialog",
+                        "<yellow>Send <white><amount> <yellow>to <white><player><yellow>? "
+                                + "They receive <white><received><yellow>. "
+                                + "<gray>This confirmation expires in <seconds>s.",
+                        Placeholder.unparsed("player", targetName),
+                        Placeholder.unparsed("amount", service.format(preview.sent(), currencyId)),
+                        Placeholder.unparsed("received", service.format(preview.received(), currencyId)),
+                        Placeholder.unparsed("seconds", String.valueOf(timeoutSeconds))),
+                new NavButton(messages.getOrDefault("dialog-confirm", "<green>Confirm"),
+                        messages.getOrNull("dialog-confirm-tooltip"), clickCommand),
+                new NavButton(messages.getOrDefault("dialog-cancel", "<red>Cancel"),
+                        messages.getOrNull("dialog-cancel-tooltip"), null));
     }
 
     @Override

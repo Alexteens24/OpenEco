@@ -16,6 +16,7 @@ Account state lives in memory for fast reads and writes. JDBC persistence handle
 ## Features
 
 - In-memory balances with JDBC persistence (SQLite, H2, MySQL, MariaDB, PostgreSQL)
+- Native dialog menus on Paper/Folia 1.21.7+, with clickable chat pagination on older servers
 - Multi-currency definitions with per-currency decimals, starting balances, and max caps
 - Vault v1 and VaultUnlocked v2 providers, plus an optional PlaceholderAPI expansion
 - Transaction history with optional retention pruning

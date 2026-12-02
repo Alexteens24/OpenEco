@@ -41,6 +41,14 @@ Plugin developers can integrate directly through `OpenEcoApi` registered in Bukk
 
 Pay supports configurable cooldown, tax percentage, minimum amount, and a confirmation threshold for large transfers. Tax is burned by default, or credited to a server-run treasury account when `pay.tax-destination: treasury`. Baltop uses lightweight snapshots refreshed in the background.
 
+## Menus and chat
+
+On servers with the Paper Dialog API (Paper/Folia 1.21.7+), OpenEco renders `/balance`, `/baltop`, `/history`, and the `/pay` confirmation as native in-game dialogs. Buttons for page navigation, balance shortcuts, and confirm/cancel re-run the same namespaced commands as the chat buttons, so permissions, currency rules, and the pending-payment timeout apply unchanged.
+
+Older servers (1.20.5–1.21.6) and console senders keep the existing chat output. Chat pages gain clickable Prev/Next links so paging no longer means retyping the command. Both behaviors are controlled by the `ui` section in `config.yml` and hot-apply on `/eco reload`; a missing Dialog API is detected at startup and falls back to chat automatically.
+
+The same section tunes the dialogs themselves: per-command switches (keep chat for `/bal` while `/baltop` stays a dialog), button width and columns, Escape-to-close, optional Close buttons, optional balance shortcuts, and hover tooltips for every dialog button via the `messages` section.
+
 ## Admin tools
 
 `/eco` provides give, take, set, reset, delete, freeze, unfreeze, rename, and reload subcommands. `/openecomigrate` handles economy plugin imports and storage backend migrations.
@@ -77,6 +85,7 @@ This is **handoff sync**, not real-time distributed replication. Balances are no
 
 - **Paper 1.20.5+** — confirmed to load.
 - **Folia 1.21+** — region-aware schedulers for player-facing replies and mutations.
+- **Native dialogs** — Paper/Folia 1.21.7+ with the Dialog API; older builds fall back to chat automatically.
 - **Java 21** — required runtime.
 
 ## What OpenEco does not do

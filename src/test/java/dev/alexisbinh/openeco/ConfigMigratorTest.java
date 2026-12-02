@@ -189,6 +189,34 @@ class ConfigMigratorTest {
         assertTrue(yaml.contains("custom:"), yaml);
     }
 
+    @Test
+    void backfillsUiSettingsAndDialogMessagesIntoExistingConfig() {
+        YamlConfiguration current = new YamlConfiguration();
+        current.set("history.retention-days", 5);
+
+        YamlConfiguration migrated = ConfigMigrator.rewrite(current, loadBundledDefaultConfig());
+
+        assertTrue(migrated.getBoolean("ui.dialogs.enabled"));
+        assertTrue(migrated.getBoolean("ui.chat.clickable-pagination"));
+        assertEquals(5, migrated.getInt("history.retention-days"));
+        assertTrue(migrated.contains("messages.dialog-close"), migrated.saveToString());
+        assertTrue(migrated.contains("messages.baltop-nav"), migrated.saveToString());
+        assertTrue(migrated.getComments("ui.dialogs.enabled").stream()
+                        .anyMatch(line -> line.contains("Paper dialog menus")),
+                () -> "bundled ui comments missing: " + migrated.getComments("ui.dialogs.enabled"));
+    }
+
+    @Test
+    void keepsOperatorUiOverridesOnUpgrade() {
+        YamlConfiguration current = new YamlConfiguration();
+        current.set("ui.dialogs.enabled", false);
+
+        YamlConfiguration migrated = ConfigMigrator.rewrite(current, loadBundledDefaultConfig());
+
+        assertFalse(migrated.getBoolean("ui.dialogs.enabled"));
+        assertTrue(migrated.getBoolean("ui.chat.clickable-pagination"));
+    }
+
     private static YamlConfiguration loadBundledDefaultConfig() {
         try (InputStream input = Objects.requireNonNull(
                 ConfigMigratorTest.class.getClassLoader().getResourceAsStream("config.yml"),

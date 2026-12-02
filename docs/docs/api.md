@@ -24,7 +24,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly("com.github.Alexteens24:OpenEco:v1.7.0")
+    compileOnly("com.github.Alexteens24:OpenEco:v1.8.0")
 }
 ```
 

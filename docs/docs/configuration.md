@@ -250,6 +250,58 @@ Days to keep transaction history. `≤ 0` keeps all history with no pruning.
 
 </ConfigGroup>
 
+<ConfigGroup name="ui">
+
+<ConfigProperty name="dialogs.enabled" value="true" type="boolean">
+Render `/balance`, `/baltop`, `/history`, and the `/pay` confirmation as native Paper dialogs on servers with the Dialog API (Paper/Folia 1.21.7+). Servers without it always use chat, and console senders always get chat output. Applies on `/eco reload`.
+</ConfigProperty>
+
+<ConfigGroup name="dialogs.menus">
+
+<ConfigProperty name="balance" value="true" type="boolean">
+Use a dialog for `/balance`. Set to `false` to keep the chat output for this command only.
+</ConfigProperty>
+
+<ConfigProperty name="baltop" value="true" type="boolean">
+Use a dialog for `/baltop`. Set to `false` to keep the chat output for this command only.
+</ConfigProperty>
+
+<ConfigProperty name="history" value="true" type="boolean">
+Use a dialog for `/history`. Set to `false` to keep the chat output for this command only.
+</ConfigProperty>
+
+<ConfigProperty name="pay" value="true" type="boolean">
+Use a dialog for the `/pay` confirmation prompt. Set to `false` to keep the clickable chat confirmation only.
+</ConfigProperty>
+
+</ConfigGroup>
+
+<ConfigProperty name="dialogs.button-width" value="100" type="integer">
+Width of every dialog button, in pixels (clamped to 1–1024).
+</ConfigProperty>
+
+<ConfigProperty name="dialogs.button-columns" value="2" type="integer">
+Buttons per row on dialogs with several buttons, such as pagination and the balance shortcuts (clamped to 1–9).
+</ConfigProperty>
+
+<ConfigProperty name="dialogs.can-close-with-escape" value="true" type="boolean">
+Allow players to dismiss dialogs with Escape.
+</ConfigProperty>
+
+<ConfigProperty name="dialogs.close-button" value="true" type="boolean">
+Show a Close button on `/balance`, `/baltop`, and `/history` dialogs. When `false`, players close those dialogs with Escape instead (see above).
+</ConfigProperty>
+
+<ConfigProperty name="dialogs.balance-shortcuts" value="true" type="boolean">
+Show the History and Top Balances shortcut buttons on the self `/balance` dialog.
+</ConfigProperty>
+
+<ConfigProperty name="chat.clickable-pagination" value="true" type="boolean">
+Add clickable `[Prev]`/`[Next]` links below `/baltop` and `/history` chat pages so players do not have to retype the command. Applies on `/eco reload`.
+</ConfigProperty>
+
+</ConfigGroup>
+
 <ConfigGroup name="commands">
 
 <ConfigProperty name="fallback-prefix" value="openeco" type="string">
@@ -345,6 +397,22 @@ baltop:
 history:
   page-size: 10
   retention-days: -1
+
+ui:
+  dialogs:
+    enabled: true
+    menus:
+      balance: true
+      baltop: true
+      history: true
+      pay: true
+    button-width: 100
+    button-columns: 2
+    can-close-with-escape: true
+    close-button: true
+    balance-shortcuts: true
+  chat:
+    clickable-pagination: true
 
 commands:
   fallback-prefix: openeco

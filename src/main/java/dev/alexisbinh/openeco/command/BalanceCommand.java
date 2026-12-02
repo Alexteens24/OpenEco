@@ -18,14 +18,19 @@ package dev.alexisbinh.openeco.command;
 
 import dev.alexisbinh.openeco.Messages;
 import dev.alexisbinh.openeco.service.AccountService;
+import dev.alexisbinh.openeco.ui.BalancePanel;
+import dev.alexisbinh.openeco.ui.NavButton;
+import dev.alexisbinh.openeco.ui.UiRouter;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabExecutor;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -34,15 +39,22 @@ public class BalanceCommand implements TabExecutor {
     private final AccountService service;
     private final Messages messages;
     private final JavaPlugin plugin;
+    private final @Nullable UiRouter uiRouter;
 
     public BalanceCommand(AccountService service, Messages messages) {
-        this(null, service, messages);
+        this(null, service, messages, null);
     }
 
     public BalanceCommand(JavaPlugin plugin, AccountService service, Messages messages) {
+        this(plugin, service, messages, null);
+    }
+
+    public BalanceCommand(JavaPlugin plugin, AccountService service, Messages messages,
+                          @Nullable UiRouter uiRouter) {
         this.plugin = plugin;
         this.service = service;
         this.messages = messages;
+        this.uiRouter = uiRouter;
     }
 
     @Override
@@ -64,8 +76,7 @@ public class BalanceCommand implements TabExecutor {
                 messages.send(sender, "no-permission");
                 return true;
             }
-            String bal = service.format(service.getBalance(player.getUniqueId()));
-            messages.send(player, "balance-self", Placeholder.unparsed("balance", bal));
+            showSelfBalance(player, service.getCurrencyId());
             return true;
         }
 
@@ -115,6 +126,10 @@ public class BalanceCommand implements TabExecutor {
         }
         var account = optAccount.get();
         String bal = service.format(account.getBalance(currencyId), currencyId);
+        if (sender instanceof Player player && uiRouter != null
+                && uiRouter.showBalance(player, otherPanel(account.getLastKnownName(), bal))) {
+            return true;
+        }
         messages.send(sender, "balance-other",
                 Placeholder.unparsed("player", account.getLastKnownName()),
                 Placeholder.unparsed("balance", bal));
@@ -127,7 +142,58 @@ public class BalanceCommand implements TabExecutor {
             return;
         }
         String bal = service.format(service.getBalance(player.getUniqueId(), currencyId), currencyId);
+        if (uiRouter != null && uiRouter.showBalance(player, selfPanel(player, bal))) {
+            return;
+        }
         messages.send(player, "balance-self", Placeholder.unparsed("balance", bal));
+    }
+
+    private BalancePanel selfPanel(Player player, String bal) {
+        return new BalancePanel(
+                messages.getOrDefault("dialog-balance-title", "<gold><bold>Balance</bold></gold>"),
+                messages.get("balance-self", Placeholder.unparsed("balance", bal)),
+                shortcuts(player),
+                closeButton());
+    }
+
+    private BalancePanel otherPanel(String targetName, String bal) {
+        return new BalancePanel(
+                messages.getOrDefault("dialog-balance-title", "<gold><bold>Balance</bold></gold>"),
+                messages.get("balance-other",
+                        Placeholder.unparsed("player", targetName),
+                        Placeholder.unparsed("balance", bal)),
+                List.of(),
+                closeButton());
+    }
+
+    private @Nullable NavButton closeButton() {
+        if (uiRouter != null && !uiRouter.settings().closeButton()) {
+            return null;
+        }
+        return new NavButton(
+                messages.getOrDefault("dialog-close", "<gray>Close"),
+                messages.getOrNull("dialog-close-tooltip"),
+                null);
+    }
+
+    private List<NavButton> shortcuts(Player player) {
+        if (plugin == null || (uiRouter != null && !uiRouter.settings().balanceShortcuts())) {
+            return List.of();
+        }
+        List<NavButton> buttons = new ArrayList<>(2);
+        if (player.hasPermission("openeco.command.history") && CommandRefs.commandEnabled(plugin, "history")) {
+            buttons.add(new NavButton(
+                    messages.getOrDefault("dialog-history-shortcut", "<yellow>History"),
+                    messages.getOrNull("dialog-history-shortcut-tooltip"),
+                    CommandRefs.runCommand(plugin, CommandRefs.commandName(plugin, "history"))));
+        }
+        if (player.hasPermission("openeco.command.baltop") && CommandRefs.commandEnabled(plugin, "baltop")) {
+            buttons.add(new NavButton(
+                    messages.getOrDefault("dialog-baltop-shortcut", "<yellow>Top Balances"),
+                    messages.getOrNull("dialog-baltop-shortcut-tooltip"),
+                    CommandRefs.runCommand(plugin, CommandRefs.commandName(plugin, "baltop"))));
+        }
+        return buttons;
     }
 
     @Override

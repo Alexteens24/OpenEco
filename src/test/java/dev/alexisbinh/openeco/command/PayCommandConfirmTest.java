@@ -1,0 +1,182 @@
+/*
+ * Copyright 2026 alexisbinh
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dev.alexisbinh.openeco.command;
+
+import dev.alexisbinh.openeco.Messages;
+import dev.alexisbinh.openeco.api.TransferPreviewResult;
+import dev.alexisbinh.openeco.model.AccountRecord;
+import dev.alexisbinh.openeco.service.AccountService;
+import dev.alexisbinh.openeco.ui.PayConfirmPanel;
+import dev.alexisbinh.openeco.ui.RecordingDialogPresenter;
+import dev.alexisbinh.openeco.ui.UiRouter;
+import dev.alexisbinh.openeco.ui.UiSettings;
+import net.kyori.adventure.text.Component;
+import org.bukkit.command.Command;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.math.BigDecimal;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.logging.Logger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class PayCommandConfirmTest {
+
+    @Mock
+    private AccountService service;
+
+    @Mock
+    private JavaPlugin plugin;
+
+    @Mock
+    private Player payer;
+
+    @Mock
+    private Command command;
+
+    private RecordingDialogPresenter recorder;
+    private Messages messages;
+    private UUID payerId;
+    private UUID targetId;
+
+    @BeforeEach
+    void setUp() {
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("messages.pay-confirm-required",
+                "send <amount> to <player>? <confirm> (<seconds>s)");
+        config.set("messages.dialog-confirm", "CONFIRM");
+        config.set("messages.dialog-cancel", "CANCEL");
+        messages = new Messages(config);
+
+        YamlConfiguration pluginConfig = new YamlConfiguration();
+        lenient().when(plugin.getConfig()).thenReturn(pluginConfig);
+
+        recorder = new RecordingDialogPresenter();
+        payerId = UUID.randomUUID();
+        targetId = UUID.randomUUID();
+        lenient().when(payer.getUniqueId()).thenReturn(payerId);
+        lenient().when(payer.getName()).thenReturn("Payer");
+        lenient().when(payer.hasPermission(anyString())).thenReturn(true);
+        lenient().when(service.getCurrencyId()).thenReturn("openeco");
+        lenient().when(service.hasCurrency("openeco")).thenReturn(true);
+        lenient().when(service.findByName("Steve"))
+                .thenReturn(Optional.of(new AccountRecord(targetId, "Steve", BigDecimal.ZERO, 1L, 1L)));
+        lenient().when(service.getPayConfirmAbove()).thenReturn(BigDecimal.ONE);
+        lenient().when(service.getPayConfirmTimeoutMs()).thenReturn(30_000L);
+        lenient().when(service.format(any(BigDecimal.class), anyString()))
+                .thenAnswer(invocation -> invocation.<BigDecimal>getArgument(0).toPlainString());
+        lenient().when(service.previewTransfer(eq(payerId), eq(targetId), anyString(), any(BigDecimal.class)))
+                .thenReturn(new TransferPreviewResult(TransferPreviewResult.Status.ALLOWED,
+                        new BigDecimal("10"), new BigDecimal("9.50"), new BigDecimal("0.50"), 0L, null));
+    }
+
+    @Test
+    void confirmationAboveThresholdOpensDialog() {
+        lenient().when(command.getName()).thenReturn("pay");
+
+        pay(args("Steve", "10"), true);
+
+        assertEquals(1, recorder.payConfirms.size());
+        PayConfirmPanel panel = recorder.payConfirms.get(0);
+        assertEquals("/openeco:pay Steve 10", panel.confirm().command());
+        assertNull(panel.cancel().command());
+        verify(payer, never()).sendMessage(any(Component.class));
+    }
+
+    @Test
+    void confirmCommandIncludesCurrencyArgument() {
+        when(service.hasCurrency("coins")).thenReturn(true);
+        lenient().when(command.getName()).thenReturn("pay");
+
+        pay(args("Steve", "10", "coins"), true);
+
+        assertEquals("/openeco:pay Steve 10 coins",
+                recorder.payConfirms.get(0).confirm().command());
+    }
+
+    @Test
+    void disabledDialogsFallBackToChatConfirmation() {
+        lenient().when(command.getName()).thenReturn("pay");
+
+        pay(args("Steve", "10"), false);
+
+        assertTrue(recorder.payConfirms.isEmpty());
+        verify(payer).sendMessage(any(Component.class));
+    }
+
+    @Test
+    void disabledPayMenuFallsBackToChatConfirmation() {
+        lenient().when(command.getName()).thenReturn("pay");
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("ui.dialogs.menus.pay", false);
+        UiRouter router = new UiRouter(Logger.getLogger("pay-confirm-test"),
+                UiSettings.from(config), recorder);
+
+        new PayCommand(plugin, service, messages, router)
+                .onCommand(payer, command, "pay", args("Steve", "10"));
+
+        assertTrue(recorder.payConfirms.isEmpty());
+        verify(payer).sendMessage(any(Component.class));
+    }
+
+    @Test
+    void confirmTooltipComesFromMessages() {
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("messages.dialog-confirm", "CONFIRM");
+        config.set("messages.dialog-cancel", "CANCEL");
+        config.set("messages.dialog-confirm-tooltip", "yes, really");
+        Messages withTooltip = new Messages(config);
+        lenient().when(command.getName()).thenReturn("pay");
+        UiRouter router = new UiRouter(Logger.getLogger("pay-confirm-test"),
+                new UiSettings(true, true), recorder);
+
+        new PayCommand(plugin, service, withTooltip, router)
+                .onCommand(payer, command, "pay", args("Steve", "10"));
+
+        assertEquals("yes, really", net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
+                .plainText().serialize(recorder.payConfirms.get(0).confirm().tooltip()));
+    }
+
+    private void pay(String[] args, boolean dialogsEnabled) {
+        UiRouter router = new UiRouter(Logger.getLogger("pay-confirm-test"),
+                new UiSettings(dialogsEnabled, true), recorder);
+        new PayCommand(plugin, service, messages, router)
+                .onCommand(payer, command, "pay", args);
+    }
+
+    private static String[] args(String... values) {
+        return values;
+    }
+}

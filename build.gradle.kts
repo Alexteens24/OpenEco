@@ -38,7 +38,7 @@ plugins {
 }
 
 group = "dev.alexisbinh"
-version = "1.7.0"
+version = "1.8.0-snapshot"
 
 allprojects {
     repositories {
@@ -61,7 +61,7 @@ repositories {
 
 dependencies {
     api(project(":api"))
-    compileOnly("io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT")
+    compileOnly("io.papermc.paper:paper-api:1.21.7-R0.1-SNAPSHOT")
     compileOnly("net.milkbowl.vault:VaultUnlockedAPI:2.20")
     compileOnly("me.clip:placeholderapi:2.12.3")
     compileOnly("org.xerial:sqlite-jdbc:3.54.1.0")
@@ -80,7 +80,7 @@ dependencies {
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter-api")
     testImplementation("org.mockito:mockito-junit-jupiter:5.25.0")
-    testImplementation("io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT")
+    testImplementation("io.papermc.paper:paper-api:1.21.7-R0.1-SNAPSHOT")
     testImplementation("net.milkbowl.vault:VaultUnlockedAPI:2.20")
     testImplementation("me.clip:placeholderapi:2.12.3")
     testImplementation("com.zaxxer:HikariCP:7.1.0")

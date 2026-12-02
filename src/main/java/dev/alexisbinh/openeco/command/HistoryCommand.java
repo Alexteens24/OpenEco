@@ -20,6 +20,10 @@ import dev.alexisbinh.openeco.Messages;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.TransactionEntry;
 import dev.alexisbinh.openeco.service.AccountService;
+import dev.alexisbinh.openeco.ui.ChatPagination;
+import dev.alexisbinh.openeco.ui.NavButton;
+import dev.alexisbinh.openeco.ui.PagedPanel;
+import dev.alexisbinh.openeco.ui.UiRouter;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import org.bukkit.command.Command;
@@ -28,11 +32,13 @@ import org.bukkit.command.TabExecutor;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -50,11 +56,18 @@ public class HistoryCommand implements TabExecutor {
     private final AccountService service;
     private final JavaPlugin plugin;
     private final Messages messages;
+    private final @Nullable UiRouter uiRouter;
 
     public HistoryCommand(AccountService service, JavaPlugin plugin, Messages messages) {
+        this(service, plugin, messages, null);
+    }
+
+    public HistoryCommand(AccountService service, JavaPlugin plugin, Messages messages,
+                          @Nullable UiRouter uiRouter) {
         this.service = service;
         this.plugin = plugin;
         this.messages = messages;
+        this.uiRouter = uiRouter;
     }
 
     @Override
@@ -105,6 +118,9 @@ public class HistoryCommand implements TabExecutor {
         final String currencyId = request.currencyId();
         final int configuredPageSize = service.getHistoryPageSize();
         final int pageSize = configuredPageSize > 0 ? configuredPageSize : 10;
+        final String liveName = command.getName();
+        final boolean selfHistory = sender instanceof Player player
+                && targetId.equals(player.getUniqueId());
 
         plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
             try {
@@ -114,25 +130,83 @@ public class HistoryCommand implements TabExecutor {
                 List<TransactionEntry> entries = service.getTransactions(targetId, currencyId, page, pageSize);
                 Map<UUID, String> nameMap = loadCounterpartNames(entries);
 
-                dispatchReply(sender, () -> {
-                    messages.send(sender, "history-header",
-                            Placeholder.unparsed("player", targetName),
-                            Placeholder.unparsed("page", String.valueOf(page)),
-                            Placeholder.unparsed("total", String.valueOf(totalPages)));
-                    if (entries.isEmpty()) {
-                        messages.send(sender, "history-empty");
-                        return;
-                    }
-                    for (TransactionEntry entry : entries) {
-                        sender.sendMessage(formatEntry(entry, nameMap, currencyId));
-                    }
-                });
+                dispatchReply(sender, () -> sendHistory(sender, liveName, selfHistory,
+                        targetName, currencyId, page, totalPages, entries, nameMap));
             } catch (SQLException | RuntimeException ex) {
                 plugin.getLogger().warning("Failed to load transaction history for " + targetId + ": " + ex.getMessage());
                 dispatchReply(sender, () -> messages.send(sender, "history-error"));
             }
         });
         return true;
+    }
+
+    private void sendHistory(CommandSender sender, String liveName, boolean selfHistory,
+                             String targetName, String currencyId, int page, int totalPages,
+                             List<TransactionEntry> entries, Map<UUID, String> nameMap) {
+        String reference = selfHistory ? "self" : targetName;
+        String prevCommand = page > 1
+                ? CommandRefs.runCommand(plugin, liveName, reference,
+                        String.valueOf(page - 1), currencyId)
+                : null;
+        String nextCommand = page < totalPages
+                ? CommandRefs.runCommand(plugin, liveName, reference,
+                        String.valueOf(page + 1), currencyId)
+                : null;
+
+        if (sender instanceof Player player && uiRouter != null
+                && uiRouter.showHistory(player, pagedPanel(targetName, currencyId, page, totalPages,
+                        entries, nameMap, prevCommand, nextCommand))) {
+            return;
+        }
+
+        messages.send(sender, "history-header",
+                Placeholder.unparsed("player", targetName),
+                Placeholder.unparsed("page", String.valueOf(page)),
+                Placeholder.unparsed("total", String.valueOf(totalPages)));
+        if (entries.isEmpty()) {
+            messages.send(sender, "history-empty");
+            return;
+        }
+        for (TransactionEntry entry : entries) {
+            sender.sendMessage(formatEntry(entry, nameMap, currencyId));
+        }
+        if (sender instanceof Player && uiRouter != null
+                && uiRouter.settings().clickablePagination() && totalPages > 1) {
+            sender.sendMessage(ChatPagination.line(messages, "history-nav",
+                    "<prev> <dark_gray>| <next>", prevCommand, nextCommand));
+        }
+    }
+
+    private PagedPanel pagedPanel(String targetName, String currencyId, int page, int totalPages,
+                                  List<TransactionEntry> entries, Map<UUID, String> nameMap,
+                                  @Nullable String prevCommand, @Nullable String nextCommand) {
+        List<Component> lines = new ArrayList<>(entries.size() + 1);
+        lines.add(messages.get("history-header",
+                Placeholder.unparsed("player", targetName),
+                Placeholder.unparsed("page", String.valueOf(page)),
+                Placeholder.unparsed("total", String.valueOf(totalPages))));
+        if (entries.isEmpty()) {
+            lines.add(messages.get("history-empty"));
+        } else {
+            for (TransactionEntry entry : entries) {
+                lines.add(formatEntry(entry, nameMap, currencyId));
+            }
+        }
+        return new PagedPanel(
+                messages.getOrDefault("dialog-history-title", "<gold><bold>Transaction History</bold></gold>"),
+                lines,
+                page,
+                totalPages,
+                prevCommand == null ? null
+                        : new NavButton(messages.getOrDefault("dialog-prev", "<aqua>« Prev"),
+                                messages.getOrNull("dialog-prev-tooltip"), prevCommand),
+                nextCommand == null ? null
+                        : new NavButton(messages.getOrDefault("dialog-next", "<aqua>Next »"),
+                                messages.getOrNull("dialog-next-tooltip"), nextCommand),
+                uiRouter.settings().closeButton()
+                        ? new NavButton(messages.getOrDefault("dialog-close", "<gray>Close"),
+                                messages.getOrNull("dialog-close-tooltip"), null)
+                        : null);
     }
 
     private HistoryRequest resolvePlayerRequest(Player player, String[] args) {
@@ -322,7 +396,7 @@ public class HistoryCommand implements TabExecutor {
                                       @NotNull String alias, @NotNull String[] args) {
         if (args.length == 1 && sender.hasPermission("openeco.command.history.others")) {
             String prefix = args[0].toLowerCase(Locale.ROOT);
-            List<String> suggestions = new java.util.ArrayList<>(service.getAccountNames().stream()
+            List<String> suggestions = new ArrayList<>(service.getAccountNames().stream()
                     .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(prefix))
                     .sorted()
                     .toList());
@@ -339,7 +413,7 @@ public class HistoryCommand implements TabExecutor {
 
         if (args.length == 1) {
             String prefix = args[0].toLowerCase(Locale.ROOT);
-            List<String> suggestions = new java.util.ArrayList<>();
+            List<String> suggestions = new ArrayList<>();
             if (sender instanceof Player && "self".startsWith(prefix)) {
                 suggestions.add("self");
             }

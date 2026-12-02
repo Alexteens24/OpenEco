@@ -20,6 +20,10 @@ Send money to another player. Respects pay cooldown, transfer tax (burned or rou
 View transaction history. Defaults to your own account. With `openeco.command.history.others`, specify another player. Supports pagination and optional currency filter. Note: page number and currency can be provided in any order.
 </CommandRow>
 
+::: tip Menus on 1.21.7+
+On servers with the Paper Dialog API (Paper/Folia 1.21.7+), `/balance`, `/baltop`, `/history`, and the `/pay` confirmation render as native in-game menus; their buttons re-run the same namespaced commands, so permissions and currency rules are unchanged. Older servers and console senders keep the chat output, with clickable Prev/Next page links. Set `ui.dialogs.enabled: false` in `config.yml` to use chat everywhere.
+:::
+
 ## Admin commands — `/eco`
 
 All `/eco` subcommands require their individual permission node (or `openeco.admin`).
