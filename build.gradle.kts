@@ -69,10 +69,10 @@ dependencies {
     implementation("org.bstats:bstats-bukkit:3.2.1")
     implementation("dev.faststats.metrics:bukkit:0.30.1")
     compileOnly("com.zaxxer:HikariCP:7.1.0")
-    compileOnly("com.mysql:mysql-connector-j:9.7.0") {
+    compileOnly("com.mysql:mysql-connector-j:26.10.0") {
         exclude(group = "com.google.protobuf") // only needed for X Protocol (mysqlx://), not standard JDBC
     }
-    compileOnly("org.mariadb.jdbc:mariadb-java-client:3.5.11")
+    compileOnly("org.mariadb.jdbc:mariadb-java-client:4.0.0")
     compileOnly("org.postgresql:postgresql:42.7.15")
 
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
@@ -82,8 +82,8 @@ dependencies {
     testImplementation("net.milkbowl.vault:VaultUnlockedAPI:2.20")
     testImplementation("me.clip:placeholderapi:2.12.3")
     testImplementation("com.zaxxer:HikariCP:7.1.0")
-    testRuntimeOnly("com.mysql:mysql-connector-j:9.7.0")
-    testRuntimeOnly("org.mariadb.jdbc:mariadb-java-client:3.5.11")
+    testRuntimeOnly("com.mysql:mysql-connector-j:26.10.0")
+    testRuntimeOnly("org.mariadb.jdbc:mariadb-java-client:4.0.0")
     testRuntimeOnly("org.postgresql:postgresql:42.7.15")
     testRuntimeOnly("com.h2database:h2:2.5.252")
     testRuntimeOnly("org.xerial:sqlite-jdbc:3.54.1.0")
