@@ -58,6 +58,15 @@ class DatabaseDialectTest {
     }
 
     @Test
+    void upsertsUseNonReservedSystemColumnForMysqlCompatibility() {
+        for (DatabaseDialect dialect : DatabaseDialect.values()) {
+            String sql = dialect.upsertSql().toLowerCase(java.util.Locale.ROOT);
+            assertTrue(sql.contains("is_system"), dialect.name());
+            assertFalse(sql.contains(",system)"), dialect.name());
+        }
+    }
+
+    @Test
     void rejectsUnknownStorageTypeInsteadOfSilentlyUsingSqlite() {
         IllegalArgumentException error = assertThrows(
                 IllegalArgumentException.class, () -> DatabaseDialect.fromConfig("mysqll"));

@@ -16,6 +16,7 @@
 
 package dev.alexisbinh.openeco.service;
 
+import dev.alexisbinh.openeco.model.AccountRecord;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 record EconomyConfigSnapshot(
@@ -39,7 +41,14 @@ record EconomyConfigSnapshot(
         long balTopCacheTtlMs,
         int balTopPageSize,
         int historyPageSize,
-        int historyRetentionDays
+        int historyRetentionDays,
+        TaxDestination taxDestination,
+        String treasuryAccountName,
+        BigDecimal payConfirmAbove,
+        long payConfirmTimeoutMs,
+        boolean offlinePaymentNotificationsEnabled,
+        int offlinePaymentNotificationMaxLines,
+        int offlinePaymentNotificationMaxAgeDays
 ) {
 
     static EconomyConfigSnapshot from(FileConfiguration config) {
@@ -64,6 +73,23 @@ record EconomyConfigSnapshot(
         int configuredHistoryRetentionDays = config.getInt("history.retention-days", -1);
         int historyRetentionDays = configuredHistoryRetentionDays > 0 ? configuredHistoryRetentionDays : -1;
 
+        TaxDestination taxDestination = parseTaxDestination(config.getString("pay.tax-destination", "burn"));
+        String treasuryAccountName = defaultText(config.getString("pay.treasury-account-name"), "Server-Treasury");
+        if (treasuryAccountName.length() > AccountRecord.MAX_NAME_LENGTH) {
+            throw new IllegalArgumentException("pay.treasury-account-name must be at most "
+                    + AccountRecord.MAX_NAME_LENGTH + " characters");
+        }
+
+        double confirmAbove = config.getDouble("pay.confirm-above", 0.0);
+        requireFiniteRange(confirmAbove, "pay.confirm-above", 0.0, Double.MAX_VALUE);
+        BigDecimal payConfirmAbove = confirmAbove > 0 ? BigDecimal.valueOf(confirmAbove) : null;
+
+        long confirmTimeoutSeconds = positiveLong(config, "pay.confirm-timeout-seconds", 30);
+        if (confirmTimeoutSeconds > Long.MAX_VALUE / 1000L) {
+            throw new IllegalArgumentException("pay.confirm-timeout-seconds is too large");
+        }
+        long payConfirmTimeoutMs = confirmTimeoutSeconds * 1000L;
+
         return new EconomyConfigSnapshot(
                                 currencies,
                                 defaultCurrency.id(),
@@ -78,7 +104,26 @@ record EconomyConfigSnapshot(
                 leaderboardRefreshMs,
                 balTopPageSize,
                 historyPageSize,
-                historyRetentionDays);
+                historyRetentionDays,
+                taxDestination,
+                treasuryAccountName,
+                payConfirmAbove,
+                payConfirmTimeoutMs,
+                config.getBoolean("notifications.offline-payments.enabled", true),
+                positiveInt(config, "notifications.offline-payments.max-lines", 5),
+                positiveInt(config, "notifications.offline-payments.max-age-days", 30));
+    }
+
+    private static TaxDestination parseTaxDestination(String raw) {
+        if (raw == null) {
+            return TaxDestination.BURN;
+        }
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "", "burn" -> TaxDestination.BURN;
+            case "treasury" -> TaxDestination.TREASURY;
+            default -> throw new IllegalArgumentException(
+                    "pay.tax-destination must be burn or treasury (was '" + raw + "')");
+        };
     }
 
         CurrencyDefinition defaultCurrency() {

@@ -38,6 +38,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -64,6 +65,10 @@ public class AccountService {
     private static final int ACCOUNT_LOAD_BATCH_SIZE = 500;
     private static final long NEGATIVE_CACHE_TTL_NANOS = TimeUnit.SECONDS.toNanos(30);
 
+    /** Deterministic id of the server-owned account that collects pay tax. */
+    public static final UUID TREASURY_ACCOUNT_ID =
+            UUID.nameUUIDFromBytes("openeco:treasury".getBytes(StandardCharsets.UTF_8));
+
     public enum CreateAccountStatus {
         CREATED,
         ALREADY_EXISTS,
@@ -77,13 +82,15 @@ public class AccountService {
         UNCHANGED,
         NAME_IN_USE,
         INVALID_NAME,
-        CANCELLED
+        CANCELLED,
+        PROTECTED
     }
 
     public enum DeleteAccountStatus {
         DELETED,
         NOT_FOUND,
-        FAILED
+        FAILED,
+        PROTECTED
     }
 
     public enum LoginAccountStatus {
@@ -252,7 +259,7 @@ public class AccountService {
                     loaded[0]++;
                 }
             });
-            leaderboardCache.rebuildAll(accountRegistry.liveRecords());
+            leaderboardCache.rebuildAll(leaderboardRecords());
             log.info("Loaded " + loaded[0] + " economy accounts.");
         } catch (SQLException | RuntimeException e) {
             clearStartupState();
@@ -432,6 +439,10 @@ public class AccountService {
     }
 
     public CreateAccountStatus createAccountDetailed(UUID id, String name) {
+        return createAccountDetailed(id, name, false);
+    }
+
+    private CreateAccountStatus createAccountDetailed(UUID id, String name, boolean systemAccount) {
         String validatedName = sanitizeAccountName(name);
         if (validatedName == null) {
             return CreateAccountStatus.INVALID_NAME;
@@ -448,9 +459,12 @@ public class AccountService {
             }
             EconomyConfigSnapshot currentConfig = config;
             long now = System.currentTimeMillis();
+            // System accounts must not inject hidden supply through the starting balance.
+            BigDecimal startingBalance = systemAccount ? BigDecimal.ZERO : currentConfig.startingBalance();
             Map<String, BigDecimal> startingBalances = new HashMap<>();
             for (CurrencyDefinition currency : currentConfig.currencies().all()) {
-                startingBalances.put(currency.id(), currency.startingBalance());
+                startingBalances.put(currency.id(),
+                        systemAccount ? BigDecimal.ZERO : currency.startingBalance());
             }
             AccountRecord record = new AccountRecord(
                     id,
@@ -458,7 +472,8 @@ public class AccountService {
                     currentConfig.currencyId(),
                     startingBalances,
                     now,
-                    now);
+                    now,
+                    systemAccount);
             record.markDirty();
             synchronized (accountIdentityLock) {
                 if (lazyAccountMode) {
@@ -477,11 +492,66 @@ public class AccountService {
             missingAccounts.remove(id);
             missingNames.remove(AccountRegistry.normalizeName(validatedName));
             markAllLeaderboardsDirty();
-            createdEvent = new AccountCreateEvent(id, validatedName, currentConfig.startingBalance());
+            createdEvent = new AccountCreateEvent(id, validatedName, startingBalance);
         }
 
         eventDispatcher.dispatchNotification(createdEvent);
         return CreateAccountStatus.CREATED;
+    }
+
+    /**
+     * Creates the hidden treasury account and syncs its name with the config.
+     *
+     * @return true when tax can be routed to the treasury
+     */
+    public boolean ensureTreasuryAccount() {
+        EconomyConfigSnapshot currentConfig = config;
+        if (currentConfig.taxDestination() != TaxDestination.TREASURY) {
+            return false;
+        }
+        try {
+            return ensureTreasuryAccount(currentConfig);
+        } catch (OpenEcoApiException error) {
+            // Fail open: a storage problem must not prevent the server from starting; pay tax is
+            // burned until the treasury can be prepared.
+            log.warning("Could not prepare the treasury account: " + error.getMessage()
+                    + ". Pay tax will be burned until this is resolved.");
+            return false;
+        }
+    }
+
+    private boolean ensureTreasuryAccount(EconomyConfigSnapshot currentConfig) {
+        String name = currentConfig.treasuryAccountName();
+        Optional<AccountRecord> existing = getAccount(TREASURY_ACCOUNT_ID);
+        if (existing.isPresent()) {
+            AccountRecord record = existing.get();
+            if (!record.isSystemAccount()) {
+                log.warning("Cannot use the treasury account: id " + TREASURY_ACCOUNT_ID
+                        + " belongs to the non-system account '" + record.getLastKnownName() + "'.");
+                return false;
+            }
+            if (!record.getLastKnownName().equals(name)) {
+                RenameAccountStatus status = renameAccountDetailed(TREASURY_ACCOUNT_ID, name, true);
+                if (status != RenameAccountStatus.RENAMED && status != RenameAccountStatus.UNCHANGED) {
+                    log.warning("Could not rename the treasury account to '" + name + "': " + status
+                            + ". Keeping '" + record.getLastKnownName() + "'.");
+                    return true;
+                }
+            }
+            return true;
+        }
+
+        CreateAccountStatus status = createAccountDetailed(TREASURY_ACCOUNT_ID, name, true);
+        if (status != CreateAccountStatus.CREATED && status != CreateAccountStatus.ALREADY_EXISTS) {
+            log.warning("Could not create the treasury account '" + name + "': " + status
+                    + ". Pay tax will be burned until this is resolved.");
+            return false;
+        }
+        if (!lazyAccountMode && !flushAccount(TREASURY_ACCOUNT_ID)) {
+            log.warning("Treasury account was created but could not be written to storage yet.");
+        }
+        log.info("Treasury account ready: '" + name + "' (" + TREASURY_ACCOUNT_ID + ").");
+        return true;
     }
 
     /** Updates name in memory; marks dirty so the new name is flushed to DB. */
@@ -491,6 +561,10 @@ public class AccountService {
     }
 
     public RenameAccountStatus renameAccountDetailed(UUID id, String newName) {
+        return renameAccountDetailed(id, newName, false);
+    }
+
+    private RenameAccountStatus renameAccountDetailed(UUID id, String newName, boolean allowSystemAccount) {
         String validatedName = sanitizeAccountName(newName);
         if (validatedName == null) {
             return RenameAccountStatus.INVALID_NAME;
@@ -505,6 +579,9 @@ public class AccountService {
             synchronized (record) {
                 if (!hasLiveRecord(id, record)) {
                     return RenameAccountStatus.NOT_FOUND;
+                }
+                if (record.isSystemAccount() && !allowSystemAccount) {
+                    return RenameAccountStatus.PROTECTED;
                 }
 
                 String oldName = record.getLastKnownName();
@@ -533,6 +610,9 @@ public class AccountService {
                 synchronized (record) {
                     if (!hasLiveRecord(id, record)) {
                         return RenameAccountStatus.NOT_FOUND;
+                    }
+                    if (record.isSystemAccount() && !allowSystemAccount) {
+                        return RenameAccountStatus.PROTECTED;
                     }
 
                     String currentName = record.getLastKnownName();
@@ -573,6 +653,10 @@ public class AccountService {
     }
 
     public DeleteAccountStatus deleteAccountDetailed(UUID id) {
+        return deleteAccountDetailed(id, false);
+    }
+
+    private DeleteAccountStatus deleteAccountDetailed(UUID id, boolean allowSystemAccount) {
         AccountDeleteEvent event;
 
         synchronized (persistenceLock) {
@@ -582,6 +666,9 @@ public class AccountService {
             synchronized (record) {
                 if (!hasLiveRecord(id, record)) {
                     return DeleteAccountStatus.NOT_FOUND;
+                }
+                if (record.isSystemAccount() && !allowSystemAccount) {
+                    return DeleteAccountStatus.PROTECTED;
                 }
                 event = new AccountDeleteEvent(id, record.getLastKnownName(), record.getBalance());
             }
@@ -605,6 +692,9 @@ public class AccountService {
                     synchronized (record) {
                         if (!hasLiveRecord(id, record)) {
                             return DeleteAccountStatus.NOT_FOUND;
+                        }
+                        if (record.isSystemAccount() && !allowSystemAccount) {
+                            return DeleteAccountStatus.PROTECTED;
                         }
                         if (!accountRegistry.remove(id, record)) {
                             return DeleteAccountStatus.FAILED;
@@ -646,7 +736,13 @@ public class AccountService {
     }
 
     public int getAccountCount() {
-        if (!lazyAccountMode) return accountRegistry.size();
+        if (!lazyAccountMode) {
+            int count = 0;
+            for (AccountRecord record : accountRegistry.liveRecords()) {
+                if (!record.isSystemAccount()) count++;
+            }
+            return count;
+        }
         try {
             return repository.countAccounts();
         } catch (SQLException e) {
@@ -850,6 +946,30 @@ public class AccountService {
                 resolveCurrencyIdOrFallback(currencyId));
     }
 
+    /** Latest payments received by the account since {@code sinceMs}, newest first. */
+    public List<TransactionEntry> getRecentReceivedPayments(UUID playerId, long sinceMs, int limit)
+            throws SQLException {
+        return transactionHistoryService.getTransactions(
+                playerId, 1, limit, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
+    }
+
+    public int countReceivedPayments(UUID playerId, long sinceMs) throws SQLException {
+        return transactionHistoryService.countTransactions(
+                playerId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
+    }
+
+    public long loadLastSeen(UUID playerId) throws SQLException {
+        return repository.loadLastSeen(playerId);
+    }
+
+    public void recordLastSeen(UUID playerId, long timestampMs) {
+        try {
+            repository.updateLastSeen(playerId, timestampMs);
+        } catch (SQLException e) {
+            log.warning("Failed to record last seen for " + playerId + ": " + e.getMessage());
+        }
+    }
+
     public void logCustomTransaction(UUID accountId, TransactionEntry entry) {
         if (!accountId.equals(entry.getTargetId())) {
             throw new IllegalArgumentException(
@@ -911,6 +1031,14 @@ public class AccountService {
         return leaderboardCache.rankOf(resolveCurrencyIdOrFallback(currencyId), accountId);
     }
 
+    private List<AccountRecord> leaderboardRecords() {
+        List<AccountRecord> records = new ArrayList<>();
+        for (AccountRecord record : accountRegistry.liveRecords()) {
+            if (!record.isSystemAccount()) records.add(record);
+        }
+        return records;
+    }
+
     public void refreshLeaderboards() {
         if (!leaderboardRefreshRunning.compareAndSet(false, true)) return;
         try {
@@ -920,7 +1048,7 @@ public class AccountService {
                 }
                 return;
             }
-            leaderboardCache.refreshDirty(accountRegistry.liveRecords());
+            leaderboardCache.refreshDirty(leaderboardRecords());
         } finally {
             leaderboardRefreshRunning.set(false);
         }
@@ -934,6 +1062,7 @@ public class AccountService {
             AccountRecord record = lease.record();
             synchronized (record) {
                 if (!accountRegistry.isLive(id, record)) return false;
+                if (record.isSystemAccount()) return false;
                 record.setFrozen(true);
                 return true;
             }
@@ -946,6 +1075,7 @@ public class AccountService {
             AccountRecord record = lease.record();
             synchronized (record) {
                 if (!accountRegistry.isLive(id, record)) return false;
+                if (record.isSystemAccount()) return false;
                 record.setFrozen(false);
                 return true;
             }
@@ -1008,6 +1138,19 @@ public class AccountService {
     public long getPayCooldownMs() { return config.payCooldownMs(); }
     public BigDecimal getPayTaxRate() { return config.payTaxRate(); }
     public BigDecimal getPayMinAmount() { return config.payMinAmount(); }
+    public boolean isTreasuryTaxRoutingEnabled() { return config.taxDestination() == TaxDestination.TREASURY; }
+    public String getTreasuryAccountName() { return config.treasuryAccountName(); }
+    public @Nullable BigDecimal getPayConfirmAbove() { return config.payConfirmAbove(); }
+    public long getPayConfirmTimeoutMs() { return config.payConfirmTimeoutMs(); }
+    public boolean isOfflinePaymentNotificationsEnabled() {
+        return config.offlinePaymentNotificationsEnabled();
+    }
+    public int getOfflinePaymentNotificationMaxLines() {
+        return config.offlinePaymentNotificationMaxLines();
+    }
+    public int getOfflinePaymentNotificationMaxAgeDays() {
+        return config.offlinePaymentNotificationMaxAgeDays();
+    }
     public long getBalTopCacheTtlMs() { return config.balTopCacheTtlMs(); }
     public int getBalTopPageSize() { return config.balTopPageSize(); }
     public int getHistoryPageSize() { return config.historyPageSize(); }

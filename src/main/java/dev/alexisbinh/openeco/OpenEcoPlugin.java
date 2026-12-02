@@ -127,6 +127,7 @@ public class OpenEcoPlugin extends JavaPlugin {
             validatePluginRuntimeConfig();
             service = new AccountService(repository, this, getConfig());
             service.loadAll();
+            service.ensureTreasuryAccount();
         } catch (SQLException | IllegalArgumentException e) {
             getLogger().severe("Invalid configuration or failed account load: " + e.getMessage());
             getServer().getPluginManager().disablePlugin(this);
@@ -217,6 +218,7 @@ public class OpenEcoPlugin extends JavaPlugin {
             validatePluginRuntimeConfig();
             if (service != null) {
                 service.reloadConfig(getConfig());
+                service.ensureTreasuryAccount();
             }
         } catch (IllegalArgumentException e) {
             getLogger().warning("Config reload rejected: " + e.getMessage());

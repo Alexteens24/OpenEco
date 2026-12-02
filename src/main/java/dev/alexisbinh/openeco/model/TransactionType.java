@@ -32,5 +32,7 @@ public enum TransactionType {
     /** Currency converted out of a player's balance. */
     EXCHANGE_OUT,
     /** Currency converted into a player's balance. */
-    EXCHANGE_IN
+    EXCHANGE_IN,
+    /** Pay tax credited to the treasury account (treasury's perspective). */
+    TAX
 }

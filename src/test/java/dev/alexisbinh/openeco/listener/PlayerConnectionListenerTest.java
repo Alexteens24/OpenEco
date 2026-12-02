@@ -7,18 +7,29 @@ package dev.alexisbinh.openeco.listener;
 
 import dev.alexisbinh.openeco.Messages;
 import dev.alexisbinh.openeco.api.OpenEcoApiException;
+import dev.alexisbinh.openeco.model.TransactionEntry;
+import dev.alexisbinh.openeco.model.TransactionType;
 import dev.alexisbinh.openeco.service.AccountService;
+import io.papermc.paper.threadedregions.scheduler.AsyncScheduler;
+import io.papermc.paper.threadedregions.scheduler.EntityScheduler;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.kyori.adventure.text.Component;
+import org.bukkit.Server;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.plugin.java.JavaPlugin;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -26,12 +37,17 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -43,13 +59,19 @@ class PlayerConnectionListenerTest {
     @Mock private PlayerJoinEvent joinEvent;
     @Mock private Player player;
     @Mock private AccountService.PreparedLoginAccount prepared;
+    @Mock private JavaPlugin plugin;
+    @Mock private Server server;
+    @Mock private AsyncScheduler asyncScheduler;
+    @Mock private EntityScheduler entityScheduler;
 
     private PlayerConnectionListener listener;
 
     @BeforeEach
     void setUp() {
         listener = new PlayerConnectionListener(service, new Messages(testConfig()),
-                Logger.getLogger("listener-test"), null);
+                Logger.getLogger("listener-test"), plugin);
+        lenient().when(plugin.getServer()).thenReturn(server);
+        lenient().when(server.getAsyncScheduler()).thenReturn(asyncScheduler);
     }
 
     @Test
@@ -82,6 +104,62 @@ class PlayerConnectionListenerTest {
         verify(service).markAccountOnline(accountId);
         verify(prepared).close();
         verify(player, never()).sendMessage(any(Component.class));
+    }
+
+    @Test
+    void joinSendsOfflinePaymentSummaryAndAdvancesLastSeen() throws Exception {
+        UUID accountId = UUID.randomUUID();
+        UUID senderId = UUID.randomUUID();
+        long lastSeen = System.currentTimeMillis() - 60_000L;
+        when(joinEvent.getPlayer()).thenReturn(player);
+        when(player.getUniqueId()).thenReturn(accountId);
+        when(plugin.isEnabled()).thenReturn(true);
+        when(service.isOfflinePaymentNotificationsEnabled()).thenReturn(true);
+        when(service.loadLastSeen(accountId)).thenReturn(lastSeen);
+        when(service.getOfflinePaymentNotificationMaxAgeDays()).thenReturn(30);
+        when(service.getOfflinePaymentNotificationMaxLines()).thenReturn(5);
+        TransactionEntry entry = new TransactionEntry(TransactionType.PAY_RECEIVED, senderId, accountId,
+                new BigDecimal("2.00"), new BigDecimal("5.00"), new BigDecimal("7.00"),
+                lastSeen + 1_000L, null, null, "openeco");
+        when(service.getRecentReceivedPayments(accountId, lastSeen, 5)).thenReturn(List.of(entry));
+        when(service.countReceivedPayments(accountId, lastSeen)).thenReturn(1);
+        when(service.loadAccountNames(List.of(senderId))).thenReturn(Map.of(senderId, "Bob"));
+        when(service.format(new BigDecimal("2.00"), "openeco")).thenReturn("$2.00");
+        when(player.getScheduler()).thenReturn(entityScheduler);
+
+        listener.onJoin(joinEvent);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Consumer<ScheduledTask>> asyncTask = ArgumentCaptor.forClass(Consumer.class);
+        verify(asyncScheduler).runNow(eq(plugin), asyncTask.capture());
+        asyncTask.getValue().accept(mock(ScheduledTask.class));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Consumer<ScheduledTask>> entityTask = ArgumentCaptor.forClass(Consumer.class);
+        verify(entityScheduler).run(eq(plugin), entityTask.capture(), any(Runnable.class));
+        entityTask.getValue().accept(mock(ScheduledTask.class));
+
+        verify(player, times(2)).sendMessage(any(Component.class));
+        verify(service).recordLastSeen(eq(accountId), anyLong());
+    }
+
+    @Test
+    void quitRecordsLastSeen() {
+        UUID accountId = UUID.randomUUID();
+        org.bukkit.event.player.PlayerQuitEvent quitEvent =
+                mock(org.bukkit.event.player.PlayerQuitEvent.class);
+        when(quitEvent.getPlayer()).thenReturn(player);
+        when(player.getUniqueId()).thenReturn(accountId);
+        when(plugin.isEnabled()).thenReturn(true);
+
+        listener.onQuit(quitEvent);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Consumer<ScheduledTask>> asyncTask = ArgumentCaptor.forClass(Consumer.class);
+        verify(asyncScheduler).runNow(eq(plugin), asyncTask.capture());
+        asyncTask.getValue().accept(mock(ScheduledTask.class));
+
+        verify(service).recordLastSeen(eq(accountId), anyLong());
     }
 
     @Test
@@ -159,6 +237,9 @@ class PlayerConnectionListenerTest {
         YamlConfiguration config = new YamlConfiguration();
         config.set("messages.account-sync-failed", "<red>sync failed");
         config.set("messages.login-storage-error", "<red>storage unavailable");
+        config.set("messages.offline-payments-header", "<gold>You received <count> payment(s):");
+        config.set("messages.offline-payments-entry", "<gray>[<date>] <green>+<amount> <gray>from <player>");
+        config.set("messages.offline-payments-more", "<gray>... and <count> more");
         return config;
     }
 }

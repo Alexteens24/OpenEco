@@ -20,8 +20,20 @@ stress-addon/
 # Kilo agent manager worktrees
 .kilo/
 
+# Qoder CLI local state
+.qoder/
+
 # Local Paper server + manual migration smoke tests (not for CI)
 .test-server/
+
+# Local bot stress/smoke test drivers (mineflayer) and their output
+smoke.js
+stress.js
+spamprobe.js
+debug.js
+sparkcheck.js
+stress-summary.json
+*.sparkprofile
 
 src/test/java/dev/alexisbinh/openeco/storage/SeedTestServerAccounts.java
 src/test/java/dev/alexisbinh/openeco/storage/MigrateTestServerToMysql.java

@@ -94,6 +94,10 @@ public class EcoCommand implements CommandExecutor, TabCompleter {
                 return true;
             }
             var target = optTarget.get();
+            if (target.isSystemAccount()) {
+                messages.send(sender, "eco-system-account-protected");
+                return true;
+            }
             if (service.deleteAccount(target.getId())) {
                 messages.send(sender, "eco-delete",
                         Placeholder.unparsed("player", target.getLastKnownName()));
@@ -122,6 +126,10 @@ public class EcoCommand implements CommandExecutor, TabCompleter {
                 return true;
             }
             var target = optTarget.get();
+            if (target.isSystemAccount()) {
+                messages.send(sender, "eco-system-account-protected");
+                return true;
+            }
             if (service.freezeAccount(target.getId())) {
                 messages.send(sender, "eco-freeze",
                         Placeholder.unparsed("player", target.getLastKnownName()));
@@ -149,6 +157,10 @@ public class EcoCommand implements CommandExecutor, TabCompleter {
                 return true;
             }
             var target = optTarget.get();
+            if (target.isSystemAccount()) {
+                messages.send(sender, "eco-system-account-protected");
+                return true;
+            }
             if (service.unfreezeAccount(target.getId())) {
                 messages.send(sender, "eco-unfreeze",
                         Placeholder.unparsed("player", target.getLastKnownName()));
@@ -186,6 +198,7 @@ public class EcoCommand implements CommandExecutor, TabCompleter {
                         Placeholder.unparsed("new_name", args[2]));
                 case INVALID_NAME -> messages.send(sender, "eco-rename-invalid",
                         Placeholder.unparsed("new_name", args[2]));
+                case PROTECTED -> messages.send(sender, "eco-system-account-protected");
                 default -> messages.send(sender, "eco-rename-failed",
                         Placeholder.unparsed("player", target.getLastKnownName()));
             }
