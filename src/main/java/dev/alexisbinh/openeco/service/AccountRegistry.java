@@ -220,7 +220,9 @@ final class AccountRegistry {
     Map<UUID, String> getUUIDNameMap() {
         Map<UUID, String> map = new HashMap<>(accounts.size());
         for (AccountRecord record : accounts.values()) {
-            map.put(record.getId(), record.getLastKnownName());
+            if (!record.isSystemAccount()) {
+                map.put(record.getId(), record.getLastKnownName());
+            }
         }
         return Collections.unmodifiableMap(map);
     }
@@ -228,7 +230,9 @@ final class AccountRegistry {
     List<String> getAccountNames() {
         List<String> names = new ArrayList<>(accounts.size());
         for (AccountRecord record : accounts.values()) {
-            names.add(record.getLastKnownName());
+            if (!record.isSystemAccount()) {
+                names.add(record.getLastKnownName());
+            }
         }
         return names;
     }

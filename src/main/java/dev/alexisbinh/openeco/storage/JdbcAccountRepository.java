@@ -45,6 +45,7 @@ public class JdbcAccountRepository implements AccountRepository {
                    a.created_at AS account_created_at,
                    a.updated_at AS account_updated_at,
                    a.frozen AS account_frozen,
+                   a.is_system AS account_system,
                    b.currency_id AS balance_currency_id,
                    b.balance AS balance_value,
                    b.updated_at AS balance_updated_at
@@ -147,6 +148,8 @@ public class JdbcAccountRepository implements AccountRepository {
                 // would allow quote/backslash escapes to break the statement).
                 ensureColumn(conn, stmt, "transactions", "currency_id", "VARCHAR(32)");
                 ensureColumn(conn, stmt, "accounts", "frozen", "BOOLEAN NOT NULL DEFAULT FALSE");
+                ensureColumn(conn, stmt, "accounts", "is_system", "BOOLEAN NOT NULL DEFAULT FALSE");
+                ensureColumn(conn, stmt, "accounts", "last_seen", "BIGINT");
                 ensureColumn(conn, stmt, "accounts", "normalized_name", "VARCHAR(16)");
                 stmt.executeUpdate("UPDATE accounts SET normalized_name=LOWER(TRIM(name)) "
                         + "WHERE normalized_name IS NULL OR normalized_name=''");
@@ -325,7 +328,8 @@ public class JdbcAccountRepository implements AccountRepository {
                                 rs.getString("account_name"),
                                 rs.getLong("account_created_at"),
                                 rs.getLong("account_updated_at"),
-                                rs.getBoolean("account_frozen"));
+                                rs.getBoolean("account_frozen"),
+                                rs.getBoolean("account_system"));
                     }
 
                     String rawCurrencyId = rs.getString("balance_currency_id");
@@ -363,7 +367,8 @@ public class JdbcAccountRepository implements AccountRepository {
             balances.put(defaultCurrencyId, BigDecimal.ZERO);
         }
         AccountRecord record = new AccountRecord(
-                id, account.name(), defaultCurrencyId, balances, account.createdAt(), account.updatedAt());
+                id, account.name(), defaultCurrencyId, balances, account.createdAt(), account.updatedAt(),
+                account.systemAccount());
         record.setFrozen(account.frozen());
         record.clearDirty();
         return record;
@@ -388,7 +393,7 @@ public class JdbcAccountRepository implements AccountRepository {
     private Optional<AccountRecord> loadPointAccount(String predicate, String value) throws SQLException {
         String sql = "SELECT a.id AS account_id,a.name AS account_name,"
                 + "a.created_at AS account_created_at,a.updated_at AS account_updated_at,"
-                + "a.frozen AS account_frozen,b.currency_id AS balance_currency_id,"
+                + "a.frozen AS account_frozen,a.is_system AS account_system,b.currency_id AS balance_currency_id,"
                 + "b.balance AS balance_value,b.updated_at AS balance_updated_at "
                 + "FROM accounts a LEFT JOIN account_balances b ON b.account_id=a.id "
                 + "WHERE " + predicate + " ORDER BY b.currency_id";
@@ -402,7 +407,8 @@ public class JdbcAccountRepository implements AccountRepository {
                         rs.getString("account_name"),
                         rs.getLong("account_created_at"),
                         rs.getLong("account_updated_at"),
-                        rs.getBoolean("account_frozen"));
+                        rs.getBoolean("account_frozen"),
+                        rs.getBoolean("account_system"));
                 Map<String, PersistedBalanceRow> balances = new LinkedHashMap<>();
                 do {
                     addPersistedBalance(rs, balances);
@@ -432,7 +438,8 @@ public class JdbcAccountRepository implements AccountRepository {
     public Map<UUID, String> loadNameMap() throws SQLException {
         Map<UUID, String> names = new LinkedHashMap<>();
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("SELECT id,name FROM accounts ORDER BY id");
+             PreparedStatement ps = conn.prepareStatement(
+                     "SELECT id,name FROM accounts WHERE is_system=FALSE ORDER BY id");
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) names.put(UUID.fromString(rs.getString("id")), rs.getString("name"));
         }
@@ -463,9 +470,34 @@ public class JdbcAccountRepository implements AccountRepository {
     @Override
     public int countAccounts() throws SQLException {
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM accounts");
+             PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM accounts WHERE is_system=FALSE");
              ResultSet rs = ps.executeQuery()) {
             return rs.next() ? rs.getInt(1) : 0;
+        }
+    }
+
+    @Override
+    public long loadLastSeen(UUID accountId) throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT last_seen FROM accounts WHERE id=?")) {
+            ps.setString(1, accountId.toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return 0L;
+                long timestamp = rs.getLong(1);
+                return rs.wasNull() ? 0L : timestamp;
+            }
+        }
+    }
+
+    @Override
+    public boolean updateLastSeen(UUID accountId, long timestampMs) throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                     "UPDATE accounts SET last_seen=? WHERE id=? AND (last_seen IS NULL OR last_seen< ?)")) {
+            ps.setLong(1, timestampMs);
+            ps.setString(2, accountId.toString());
+            ps.setLong(3, timestampMs);
+            return ps.executeUpdate() > 0;
         }
     }
 
@@ -487,7 +519,7 @@ public class JdbcAccountRepository implements AccountRepository {
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try (PreparedStatement accountPs = conn.prepareStatement(
-                    "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen) VALUES(?,?,?,?,?,?,?)");
+                    "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system) VALUES(?,?,?,?,?,?,?,?)");
                  PreparedStatement balancePs = conn.prepareStatement(
                     "INSERT INTO account_balances(account_id,currency_id,balance,updated_at) VALUES(?,?,?,?)")) {
                 bindAccount(accountPs, record);
@@ -548,6 +580,7 @@ public class JdbcAccountRepository implements AccountRepository {
                 + ") AS currency_position FROM account_balances WHERE LOWER(currency_id)=LOWER(?)"
                 + ") currency_balances WHERE currency_position=1"
                 + ") b ON b.account_id=a.id "
+                + "WHERE a.is_system=FALSE "
                 + "ORDER BY leaderboard_balance DESC,LOWER(a.name),a.id LIMIT ? OFFSET ?";
         try (Connection conn = dataSource.getConnection()) {
             boolean originalAutoCommit = conn.getAutoCommit();
@@ -586,7 +619,7 @@ public class JdbcAccountRepository implements AccountRepository {
                 + "PARTITION BY account_id,LOWER(currency_id) ORDER BY updated_at DESC,currency_id"
                 + ") AS currency_position FROM account_balances WHERE LOWER(currency_id)=LOWER(?)"
                 + ") currency_balances WHERE currency_position=1"
-                + ") b ON b.account_id=a.id"
+                + ") b ON b.account_id=a.id WHERE a.is_system=FALSE"
                 + ") ranked WHERE id=?";
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, currencyId);
@@ -598,7 +631,8 @@ public class JdbcAccountRepository implements AccountRepository {
     }
 
     private static int countAccounts(Connection conn) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM accounts");
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COUNT(*) FROM accounts WHERE is_system=FALSE");
              ResultSet rs = ps.executeQuery()) {
             return rs.next() ? rs.getInt(1) : 0;
         }
@@ -652,6 +686,7 @@ public class JdbcAccountRepository implements AccountRepository {
         ps.setLong(5, record.getCreatedAt());
         ps.setLong(6, record.getUpdatedAt());
         ps.setBoolean(7, record.isFrozen());
+        ps.setBoolean(8, record.isSystemAccount());
     }
 
     private static String normalizeAccountName(String name) {
@@ -1074,7 +1109,8 @@ public class JdbcAccountRepository implements AccountRepository {
         }
     }
 
-    private record PersistedAccountRow(String name, long createdAt, long updatedAt, boolean frozen) {}
+    private record PersistedAccountRow(
+            String name, long createdAt, long updatedAt, boolean frozen, boolean systemAccount) {}
 
     private record PersistedBalanceRow(String currencyId, BigDecimal balance, long updatedAt) {}
 

@@ -340,6 +340,88 @@ class EconomyOperationsTest {
     }
 
     @Test
+    void pay_withTreasuryTaxDestinationCreditsTreasury() {
+        config = configWith(10.0, 0, null, 2, 0.01,
+                cfg -> cfg.set("pay.tax-destination", "treasury"));
+        registry.create(treasuryAccount(new BigDecimal("1.00")));
+        ops = buildOps(event -> { });
+
+        PayResult result = ops.pay(aliceId, bobId, new BigDecimal("4.00"));
+
+        assertTrue(result.isSuccess());
+        assertEquals(0, new BigDecimal("0.40").compareTo(result.getTax()));
+        assertEquals(0, new BigDecimal("8.60").compareTo(registry.getLiveRecord(bobId).getBalance()));
+        assertEquals(0, new BigDecimal("1.40").compareTo(
+                registry.getLiveRecord(AccountService.TREASURY_ACCOUNT_ID).getBalance()));
+        assertEquals(3, logged.size());
+        TransactionEntry taxEntry = logged.stream()
+                .filter(e -> e.getType() == TransactionType.TAX)
+                .findFirst()
+                .orElseThrow();
+        assertEquals(AccountService.TREASURY_ACCOUNT_ID, taxEntry.getTargetId());
+        assertEquals(aliceId, taxEntry.getCounterpartId());
+        assertEquals(0, new BigDecimal("0.40").compareTo(taxEntry.getAmount()));
+        assertEquals(List.of(PayEvent.class, PayCompletedEvent.class, BalanceChangedEvent.class,
+                        BalanceChangedEvent.class, BalanceChangedEvent.class),
+                dispatchedEvents.stream().map(Event::getClass).toList());
+        assertEquals(5, dispatchedEvents.size());
+    }
+
+    @Test
+    void pay_withTreasuryTaxDestinationBurnsTaxWhenTreasuryMissing() {
+        config = configWith(10.0, 0, null, 2, 0.01,
+                cfg -> cfg.set("pay.tax-destination", "treasury"));
+        ops = buildOps(event -> { });
+
+        PayResult result = ops.pay(aliceId, bobId, new BigDecimal("4.00"));
+
+        assertTrue(result.isSuccess());
+        assertEquals(0, new BigDecimal("0.40").compareTo(result.getTax()));
+        assertEquals(0, new BigDecimal("8.60").compareTo(registry.getLiveRecord(bobId).getBalance()));
+        assertEquals(2, logged.size());
+        assertTrue(logged.stream().noneMatch(e -> e.getType() == TransactionType.TAX));
+    }
+
+    @Test
+    void pay_withTreasuryTaxDestinationBurnsTaxWhenTreasuryFrozen() {
+        config = configWith(10.0, 0, null, 2, 0.01,
+                cfg -> cfg.set("pay.tax-destination", "treasury"));
+        registry.create(treasuryAccount(new BigDecimal("1.00")));
+        AccountRecord treasury = registry.getLiveRecord(AccountService.TREASURY_ACCOUNT_ID);
+        synchronized (treasury) {
+            treasury.setFrozen(true);
+        }
+        ops = buildOps(event -> { });
+
+        PayResult result = ops.pay(aliceId, bobId, new BigDecimal("4.00"));
+
+        assertTrue(result.isSuccess());
+        assertEquals(0, new BigDecimal("0.40").compareTo(result.getTax()));
+        assertEquals(0, new BigDecimal("8.60").compareTo(registry.getLiveRecord(bobId).getBalance()));
+        assertEquals(0, new BigDecimal("1.00").compareTo(
+                registry.getLiveRecord(AccountService.TREASURY_ACCOUNT_ID).getBalance()));
+        assertEquals(2, logged.size());
+    }
+
+    @Test
+    void pay_fromTreasuryBurnsTaxInsteadOfCreditingItself() {
+        config = configWith(10.0, 0, null, 2, 0.01,
+                cfg -> cfg.set("pay.tax-destination", "treasury"));
+        registry.create(treasuryAccount(new BigDecimal("10.00")));
+        ops = buildOps(event -> { });
+
+        PayResult result = ops.pay(AccountService.TREASURY_ACCOUNT_ID, bobId, new BigDecimal("2.00"));
+
+        assertTrue(result.isSuccess());
+        assertEquals(0, new BigDecimal("0.20").compareTo(result.getTax()));
+        assertEquals(0, new BigDecimal("1.80").compareTo(result.getReceived()));
+        assertEquals(0, new BigDecimal("8.00").compareTo(
+                registry.getLiveRecord(AccountService.TREASURY_ACCOUNT_ID).getBalance()));
+        assertEquals(0, new BigDecimal("6.80").compareTo(registry.getLiveRecord(bobId).getBalance()));
+        assertTrue(logged.stream().noneMatch(e -> e.getType() == TransactionType.TAX));
+    }
+
+    @Test
     void pay_cancelledByPayEvent_doesNotMutateBalances() {
         ops = buildOps(event -> {
             if (event instanceof PayEvent e) e.setCancelled(true);
@@ -695,6 +777,11 @@ class EconomyOperationsTest {
         return new AccountRecord(id, name, config.currencyId(), Map.of(config.currencyId(), balance), 1L, 1L);
     }
 
+    private AccountRecord treasuryAccount(BigDecimal balance) {
+        return new AccountRecord(AccountService.TREASURY_ACCOUNT_ID, "Server-Treasury",
+                config.currencyId(), Map.of(config.currencyId(), balance), 1L, 1L, true);
+    }
+
     private static EconomyConfigSnapshot configWith(double taxPercent, long cooldownSec,
                                                      BigDecimal maxBalance, int decimals) {
         return configWith(taxPercent, cooldownSec, maxBalance, decimals, 0.01);
@@ -703,6 +790,13 @@ class EconomyOperationsTest {
     private static EconomyConfigSnapshot configWith(double taxPercent, long cooldownSec,
                                                      BigDecimal maxBalance, int decimals,
                                                      double minAmount) {
+        return configWith(taxPercent, cooldownSec, maxBalance, decimals, minAmount, cfg -> { });
+    }
+
+    private static EconomyConfigSnapshot configWith(double taxPercent, long cooldownSec,
+                                                     BigDecimal maxBalance, int decimals,
+                                                     double minAmount,
+                                                     Consumer<YamlConfiguration> customizer) {
         YamlConfiguration cfg = new YamlConfiguration();
         cfg.set("currency.id", "test");
         cfg.set("currency.name-singular", "Dollar");
@@ -715,6 +809,7 @@ class EconomyOperationsTest {
         cfg.set("pay.min-amount", minAmount);
         cfg.set("baltop.refresh-interval-seconds", 30);
         cfg.set("history.retention-days", -1);
+        customizer.accept(cfg);
         return EconomyConfigSnapshot.from(cfg);
     }
 }

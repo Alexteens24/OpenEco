@@ -24,5 +24,6 @@ public enum TransactionKind {
     PAY_SENT,
     PAY_RECEIVED,
     EXCHANGE_OUT,
-    EXCHANGE_IN
+    EXCHANGE_IN,
+    TAX
 }

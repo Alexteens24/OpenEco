@@ -282,6 +282,7 @@ public class HistoryCommand implements CommandExecutor, TabCompleter {
             case PAY_RECEIVED -> "history-pay-received";
             case EXCHANGE_OUT -> "history-exchange-out";
             case EXCHANGE_IN -> "history-exchange-in";
+            case TAX -> "history-tax";
         };
         return messages.get(key,
                 Placeholder.unparsed("date", date),
@@ -293,7 +294,7 @@ public class HistoryCommand implements CommandExecutor, TabCompleter {
 
     private static String signedAmount(TransactionEntry entry, String formattedAmount) {
         return switch (entry.getType()) {
-            case GIVE, PAY_RECEIVED, EXCHANGE_IN -> "+" + formattedAmount;
+            case GIVE, PAY_RECEIVED, EXCHANGE_IN, TAX -> "+" + formattedAmount;
             case TAKE, PAY_SENT, EXCHANGE_OUT -> "-" + formattedAmount;
             case SET, RESET -> formattedAmount;
         };

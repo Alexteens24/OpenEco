@@ -127,6 +127,7 @@ public class OpenEcoPlugin extends JavaPlugin {
             validatePluginRuntimeConfig();
             service = new AccountService(repository, this, getConfig());
             service.loadAll();
+            service.ensureTreasuryAccount();
         } catch (SQLException | IllegalArgumentException e) {
             getLogger().severe("Invalid configuration or failed account load: " + e.getMessage());
             getServer().getPluginManager().disablePlugin(this);
@@ -217,6 +218,7 @@ public class OpenEcoPlugin extends JavaPlugin {
             validatePluginRuntimeConfig();
             if (service != null) {
                 service.reloadConfig(getConfig());
+                service.ensureTreasuryAccount();
             }
         } catch (IllegalArgumentException e) {
             getLogger().warning("Config reload rejected: " + e.getMessage());
@@ -389,6 +391,22 @@ public class OpenEcoPlugin extends JavaPlugin {
         getServer().getServicesManager().register(
                 net.milkbowl.vault.economy.Economy.class, legacyProvider, this, ServicePriority.Normal);
         getLogger().info("Registered as legacy Vault v1 Economy provider.");
+
+        // eco only registers its Vault-backed integration when a Vault provider exists at its own
+        // enable; loadbefore: eco normally guarantees that order. Register directly here as well so
+        // eco plugins keep resolving to OpenEco even if eco manages to enable first.
+        if (getServer().getPluginManager().getPlugin("eco") != null) {
+            try {
+                Class<?> ecoManagerClass = Class.forName("com.willfp.eco.core.integrations.economy.EconomyManager");
+                Class<?> ecoVaultClass = Class.forName("com.willfp.eco.internal.spigot.integrations.economy.EconomyVault");
+                Class<?> ecoIntegrationClass = Class.forName("com.willfp.eco.core.integrations.economy.EconomyIntegration");
+                Object ecoVault = ecoVaultClass.getConstructor(net.milkbowl.vault.economy.Economy.class).newInstance(legacyProvider);
+                ecoManagerClass.getMethod("register", ecoIntegrationClass).invoke(null, ecoVault);
+                getLogger().info("Successfully hooked OpenEco into Auxilor eco (EconomyManager).");
+            } catch (Exception | LinkageError ex) {
+                getLogger().warning("Failed to hook into Auxilor eco (incompatible eco version?): " + ex);
+            }
+        }
     }
 
     private void registerVaultUnlockedEconomy(AccountService accountService) {

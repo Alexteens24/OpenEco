@@ -35,6 +35,7 @@ public final class AccountRecord {
     private volatile long updatedAt;
     private volatile boolean dirty;
     private volatile boolean frozen;
+    private final boolean systemAccount;
 
     public AccountRecord(UUID id, String lastKnownName, BigDecimal balance, long createdAt, long updatedAt) {
         this(id, lastKnownName, "openeco", Map.of("openeco", Objects.requireNonNull(balance, "balance")), createdAt, updatedAt);
@@ -42,6 +43,11 @@ public final class AccountRecord {
 
     public AccountRecord(UUID id, String lastKnownName, String primaryCurrencyId,
                          Map<String, BigDecimal> balances, long createdAt, long updatedAt) {
+        this(id, lastKnownName, primaryCurrencyId, balances, createdAt, updatedAt, false);
+    }
+
+    public AccountRecord(UUID id, String lastKnownName, String primaryCurrencyId,
+                         Map<String, BigDecimal> balances, long createdAt, long updatedAt, boolean systemAccount) {
         this.id = id;
         this.lastKnownName = lastKnownName;
         this.primaryCurrencyId = requireCurrencyId(primaryCurrencyId);
@@ -55,6 +61,7 @@ public final class AccountRecord {
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
         this.dirty = false;
+        this.systemAccount = systemAccount;
     }
 
     public UUID getId() { return id; }
@@ -71,6 +78,8 @@ public final class AccountRecord {
     public long getUpdatedAt() { return updatedAt; }
     public boolean isDirty() { return dirty; }
     public boolean isFrozen() { return frozen; }
+    /** System accounts (e.g. the tax treasury) are hidden from name lookups and protected from admin edits. */
+    public boolean isSystemAccount() { return systemAccount; }
 
     public synchronized void setLastKnownName(String name) {
         this.lastKnownName = name;
@@ -165,7 +174,8 @@ public final class AccountRecord {
 
     /** Returns an immutable snapshot safe to flush to DB while modifications continue. */
     public synchronized AccountRecord snapshot() {
-        AccountRecord snap = new AccountRecord(id, lastKnownName, primaryCurrencyId, balances, createdAt, updatedAt);
+        AccountRecord snap = new AccountRecord(
+                id, lastKnownName, primaryCurrencyId, balances, createdAt, updatedAt, systemAccount);
         snap.frozen = this.frozen;
         return snap;
     }

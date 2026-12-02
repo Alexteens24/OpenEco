@@ -107,9 +107,27 @@ pay:
   cooldown-seconds: 0
   # Percentage of the sent amount deducted as tax (0.0 = disabled)
   tax-percent: 0.0
+  # Where the tax goes: burn removes it from the economy, treasury credits it to
+  # the server-owned account below (hidden from /baltop and tab completion).
+  tax-destination: burn
+  # Name of the treasury account when tax-destination is treasury (max 16 chars).
+  treasury-account-name: "Server-Treasury"
+  # Payments of at least this amount need a second confirmation click (0 = disabled)
+  confirm-above: 0
+  # Seconds a pending /pay confirmation stays valid
+  confirm-timeout-seconds: 30
   # Minimum amount a player can pay in one transaction (0 = no minimum)
   # Raising this helps suppress spammy micro-transfers on live servers.
   min-amount: 0.01
+
+notifications:
+  offline-payments:
+    # Tell players on join how many payments they received while offline.
+    enabled: true
+    # Maximum number of individual payments listed (the rest are summarised).
+    max-lines: 5
+    # Ignore payments older than this many days.
+    max-age-days: 30
 
 baltop:
   # Must be greater than 0
@@ -210,6 +228,7 @@ messages:
   pay-tax: "<gray>(Tax deducted: <yellow><tax><gray>)"
   pay-received: "<green>You received <yellow><amount> <green>from <yellow><player><green>."
   pay-cooldown: "<red>Please wait <yellow><seconds>s <red>before paying again."
+  pay-confirm-required: "<yellow>Send <white><amount> <yellow>to <white><player><yellow>? They receive <white><received><yellow>. <confirm> <gray>(or run the command again within <seconds>s)"
 
   eco-usage: "<red>Usage: /<command> <give|take|set|reset|delete|freeze|unfreeze|rename|reload> <player> [amount] [currency]"
   eco-delete-usage: "<red>Usage: /<command> delete <player>"
@@ -241,6 +260,7 @@ messages:
   eco-rename-name-in-use: "<red>The name <yellow><new_name><red> is already taken."
   eco-rename-invalid: "<red>Invalid name: <yellow><new_name><red>."
   eco-rename-failed: "<red>Failed to rename <yellow><player><red>'s account."
+  eco-system-account-protected: "<red>That account is managed by the server and cannot be renamed, deleted, or frozen."
 
   baltop-usage: "<red>Usage: /<command> [page] [currency]"
   baltop-header: "<gold><bold>--- Balance Top (page <page>/<total>) ---</bold></gold>"
@@ -258,4 +278,9 @@ messages:
   history-pay-received: "<dark_gray>[<date>] <green>+<amount> <gray>(from <white><counterpart><gray>)"
   history-exchange-out: "<dark_gray>[<date>] <red>-<amount> <gray>(converted) <gray><note>"
   history-exchange-in: "<dark_gray>[<date>] <green>+<amount> <gray>(converted) <gray><note>"
+  history-tax: "<dark_gray>[<date>] <green>+<amount> <gray>(tax from <white><counterpart><gray>)"
   history-custom: "<dark_gray>[<date>] <aqua><kind> <yellow><amount> <gray>(<details>)"
+
+  offline-payments-header: "<gold>While you were offline you received <yellow><count> <gold>payment(s):"
+  offline-payments-entry: "<dark_gray>[<date>] <green>+<amount> <gray>from <white><player>"
+  offline-payments-more: "<gray>... and <yellow><count> <gray>more. Use /history to see all of them."

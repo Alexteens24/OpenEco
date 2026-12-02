@@ -52,7 +52,9 @@ public interface AccountRepository extends TransactionRepository {
 
     default Map<UUID, String> loadNameMap() throws SQLException {
         java.util.LinkedHashMap<UUID, String> result = new java.util.LinkedHashMap<>();
-        for (AccountRecord record : loadAll()) result.put(record.getId(), record.getLastKnownName());
+        for (AccountRecord record : loadAll()) {
+            if (!record.isSystemAccount()) result.put(record.getId(), record.getLastKnownName());
+        }
         return Map.copyOf(result);
     }
 
@@ -65,7 +67,21 @@ public interface AccountRepository extends TransactionRepository {
     }
 
     default int countAccounts() throws SQLException {
-        return loadAll().size();
+        int count = 0;
+        for (AccountRecord record : loadAll()) {
+            if (!record.isSystemAccount()) count++;
+        }
+        return count;
+    }
+
+    /** @return the stored {@code last_seen} timestamp in millis, or {@code 0} when unknown */
+    default long loadLastSeen(UUID accountId) throws SQLException {
+        return 0L;
+    }
+
+    /** Records the timestamp only when it moves forward. */
+    default boolean updateLastSeen(UUID accountId, long timestampMs) throws SQLException {
+        return false;
     }
 
     default boolean isNameClaimedByAnother(UUID accountId, String normalizedName) throws SQLException {
@@ -89,7 +105,10 @@ public interface AccountRepository extends TransactionRepository {
     }
 
     default LeaderboardView loadLeaderboardPage(String currencyId, int offset, int limit) throws SQLException {
-        List<AccountRecord> records = new java.util.ArrayList<>(loadAll());
+        List<AccountRecord> records = new java.util.ArrayList<>();
+        for (AccountRecord record : loadAll()) {
+            if (!record.isSystemAccount()) records.add(record);
+        }
         records.sort(java.util.Comparator
                 .comparing((AccountRecord record) -> record.getBalance(currencyId)).reversed()
                 .thenComparing(AccountRecord::getLastKnownName, String.CASE_INSENSITIVE_ORDER)
@@ -104,7 +123,10 @@ public interface AccountRepository extends TransactionRepository {
     }
 
     default int loadLeaderboardRank(String currencyId, UUID accountId) throws SQLException {
-        List<AccountRecord> records = new java.util.ArrayList<>(loadAll());
+        List<AccountRecord> records = new java.util.ArrayList<>();
+        for (AccountRecord record : loadAll()) {
+            if (!record.isSystemAccount()) records.add(record);
+        }
         records.sort(java.util.Comparator
                 .comparing((AccountRecord record) -> record.getBalance(currencyId)).reversed()
                 .thenComparing(AccountRecord::getLastKnownName, String.CASE_INSENSITIVE_ORDER)

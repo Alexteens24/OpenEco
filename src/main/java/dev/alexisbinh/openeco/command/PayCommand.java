@@ -17,8 +17,15 @@
 package dev.alexisbinh.openeco.command;
 
 import dev.alexisbinh.openeco.Messages;
+import dev.alexisbinh.openeco.api.TransferPreviewResult;
+import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.PayResult;
 import dev.alexisbinh.openeco.service.AccountService;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -31,12 +38,19 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class PayCommand implements CommandExecutor, TabCompleter {
 
     private final AccountService service;
     private final Messages messages;
     private final JavaPlugin plugin;
+    private final ConcurrentHashMap<UUID, PendingConfirmation> pendingConfirmations = new ConcurrentHashMap<>();
+
+    private record PendingConfirmation(UUID targetId, String currencyId, BigDecimal amount, long expiresAt) {
+    }
 
     public PayCommand(AccountService service, Messages messages) {
         this(null, service, messages);
@@ -97,6 +111,36 @@ public class PayCommand implements CommandExecutor, TabCompleter {
             }
         }
 
+        BigDecimal confirmAbove = service.getPayConfirmAbove();
+        if (confirmAbove != null && amount.compareTo(confirmAbove) >= 0
+                && !consumeConfirmation(payer.getUniqueId(), target.getId(), currencyId, amount)) {
+            TransferPreviewResult preview = service.previewTransfer(
+                    payer.getUniqueId(), target.getId(), currencyId, amount);
+            if (!preview.isAllowed()) {
+                sendPreviewFailure(payer, target, currencyId, preview);
+                return true;
+            }
+            long now = System.currentTimeMillis();
+            pendingConfirmations.entrySet().removeIf(entry -> entry.getValue().expiresAt() < now);
+            pendingConfirmations.put(payer.getUniqueId(), new PendingConfirmation(
+                    target.getId(), currencyId, amount, now + service.getPayConfirmTimeoutMs()));
+
+            String clickCommand = "/" + namespacePrefix() + ":" + command.getName() + " "
+                    + target.getLastKnownName() + " " + amount.toPlainString()
+                    + (args.length == 3 ? " " + args[2] : "");
+            Component confirm = Component.text("[Confirm]", NamedTextColor.GREEN, TextDecoration.BOLD)
+                    .clickEvent(ClickEvent.runCommand(clickCommand))
+                    .hoverEvent(HoverEvent.showText(Component.text("Click to confirm this payment")));
+            messages.send(payer, "pay-confirm-required",
+                    Placeholder.unparsed("player", target.getLastKnownName()),
+                    Placeholder.unparsed("amount", service.format(preview.sent(), currencyId)),
+                    Placeholder.unparsed("received", service.format(preview.received(), currencyId)),
+                    Placeholder.unparsed("seconds",
+                            String.valueOf(Math.max(1L, service.getPayConfirmTimeoutMs() / 1000L))),
+                    Placeholder.component("confirm", confirm));
+            return true;
+        }
+
         PayResult result = service.pay(payer.getUniqueId(), target.getId(), currencyId, amount);
         switch (result.getStatus()) {
             case UNKNOWN_CURRENCY    -> messages.send(payer, "unknown-currency");
@@ -133,6 +177,60 @@ public class PayCommand implements CommandExecutor, TabCompleter {
             }
         }
         return true;
+    }
+
+    private boolean consumeConfirmation(UUID payerId, UUID targetId, String currencyId, BigDecimal amount) {
+        PendingConfirmation pending = pendingConfirmations.get(payerId);
+        if (pending == null) {
+            return false;
+        }
+        if (pending.expiresAt() < System.currentTimeMillis()) {
+            pendingConfirmations.remove(payerId, pending);
+            return false;
+        }
+        if (!pending.targetId().equals(targetId)
+                || !pending.currencyId().equalsIgnoreCase(currencyId)
+                || pending.amount().compareTo(amount) != 0) {
+            return false;
+        }
+        return pendingConfirmations.remove(payerId, pending);
+    }
+
+    private void sendPreviewFailure(Player payer, AccountRecord target, String currencyId,
+                                    TransferPreviewResult preview) {
+        switch (preview.status()) {
+            case UNKNOWN_CURRENCY -> messages.send(payer, "unknown-currency");
+            case INVALID_AMOUNT -> messages.send(payer, "invalid-amount",
+                    Placeholder.unparsed("reason", ""));
+            case SELF_TRANSFER -> messages.send(payer, "self-pay");
+            case TOO_LOW -> messages.send(payer, "pay-too-low", Placeholder.unparsed("min",
+                    service.format(preview.minimumAmount() != null ? preview.minimumAmount() : BigDecimal.ZERO,
+                            currencyId)));
+            case INSUFFICIENT_FUNDS -> messages.send(payer, "insufficient-funds");
+            case ACCOUNT_NOT_FOUND -> messages.send(payer, "account-not-found",
+                    Placeholder.unparsed("player", target.getLastKnownName()));
+            case FROZEN -> messages.send(payer, "account-frozen");
+            case BALANCE_LIMIT -> messages.send(payer, "pay-balance-limit",
+                    Placeholder.unparsed("player", target.getLastKnownName()));
+            case COOLDOWN -> {
+                long secs = (preview.cooldownRemainingMs() + 999) / 1000;
+                messages.send(payer, "pay-cooldown",
+                        Placeholder.unparsed("seconds", String.valueOf(secs)));
+            }
+            case ALLOWED -> { }
+        }
+    }
+
+    private String namespacePrefix() {
+        if (plugin == null) {
+            return "openeco";
+        }
+        String configured = plugin.getConfig().getString("commands.fallback-prefix", "openeco");
+        String prefix = configured == null ? "" : configured.trim().toLowerCase(Locale.ROOT);
+        if (prefix.startsWith("/")) {
+            prefix = prefix.substring(1);
+        }
+        return prefix.matches("[a-z0-9_-]+") ? prefix : "openeco";
     }
 
     @Override

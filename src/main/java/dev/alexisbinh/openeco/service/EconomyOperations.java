@@ -33,6 +33,9 @@ import dev.alexisbinh.openeco.service.EconomyOperationResponse.FailureReason;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -759,100 +762,165 @@ final class EconomyOperations {
             return PayResult.tooLow(minimumAmount);
         }
 
-        try (LeasedAccounts accounts = requireAccounts(fromId, toId)) {
-            if (accounts == null) {
-                return PayResult.accountNotFound();
-            }
-            AccountRecord fromRecord = accounts.from();
-            AccountRecord toRecord = accounts.to();
-            if (fromRecord.isFrozen() || toRecord.isFrozen()) {
-                return PayResult.frozen();
-            }
-
         BigDecimal tax = computeTax(scaled, currentConfig, currency);
         BigDecimal received = scaled.subtract(tax);
+        boolean routeTax = tax.signum() > 0
+                && currentConfig.taxDestination() == TaxDestination.TREASURY
+                && !fromId.equals(AccountService.TREASURY_ACCOUNT_ID)
+                && !toId.equals(AccountService.TREASURY_ACCOUNT_ID);
 
-        boolean fromFirst = fromId.compareTo(toId) < 0;
-        AccountRecord first = fromFirst ? fromRecord : toRecord;
-        AccountRecord second = fromFirst ? toRecord : fromRecord;
-        PayCompletedEvent completedEvent;
-
-        synchronized (first) {
-            synchronized (second) {
-                if (!accountRegistry.isLive(fromId, fromRecord) || !accountRegistry.isLive(toId, toRecord)) {
+        AccountLease treasuryLease = routeTax ? requireLease(AccountService.TREASURY_ACCOUNT_ID) : null;
+        try {
+            try (LeasedAccounts accounts = requireAccounts(fromId, toId)) {
+                if (accounts == null) {
                     return PayResult.accountNotFound();
                 }
-
+                AccountRecord fromRecord = accounts.from();
+                AccountRecord toRecord = accounts.to();
+                AccountRecord treasuryRecord = treasuryLease != null ? treasuryLease.record() : null;
                 if (fromRecord.isFrozen() || toRecord.isFrozen()) {
                     return PayResult.frozen();
                 }
 
-                // Dispatched while both account locks are held. Two concurrent payments to the
-                // same recipient therefore cannot both observe a balance that satisfies a veto
-                // check, which is what happened when this ran before the lock.
-                PayEvent event = new PayEvent(fromId, toId, scaled, tax, received, currency.id());
-                eventDispatcher.dispatch(event);
-                if (event.isCancelled()) {
-                    return PayResult.cancelled();
+                List<AccountRecord> locks = new ArrayList<>(3);
+                locks.add(fromRecord);
+                locks.add(toRecord);
+                if (treasuryRecord != null && treasuryRecord != fromRecord && treasuryRecord != toRecord) {
+                    locks.add(treasuryRecord);
                 }
 
-                // Re-checked after the event: a listener is allowed to freeze the account or
-                // change the balance while it runs, and both must still be honoured.
-                if (fromRecord.isFrozen() || toRecord.isFrozen()) {
-                    return PayResult.frozen();
-                }
+                BigDecimal[] treasuryChange = new BigDecimal[2];
+                PayCompletedEvent[] completedEvent = new PayCompletedEvent[1];
 
-                if (currentConfig.payCooldownMs() > 0) {
-                    long last = lastPayTime.getOrDefault(fromId, 0L);
-                    long remaining = currentConfig.payCooldownMs() - (System.currentTimeMillis() - last);
-                    if (remaining > 0) {
-                        return PayResult.onCooldown(remaining);
+                PayResult result = withLocks(locks, () -> {
+                    if (!accountRegistry.isLive(fromId, fromRecord) || !accountRegistry.isLive(toId, toRecord)) {
+                        return PayResult.accountNotFound();
                     }
-                    if (last != 0L) {
-                        lastPayTime.remove(fromId, last);
+                    if (fromRecord.isFrozen() || toRecord.isFrozen()) {
+                        return PayResult.frozen();
                     }
+
+                    // Dispatched while all account locks are held. Two concurrent payments to the
+                    // same recipient therefore cannot both observe a balance that satisfies a veto
+                    // check, which is what happened when this ran before the lock.
+                    PayEvent event = new PayEvent(fromId, toId, scaled, tax, received, currency.id());
+                    eventDispatcher.dispatch(event);
+                    if (event.isCancelled()) {
+                        return PayResult.cancelled();
+                    }
+
+                    // Re-checked after the event: a listener is allowed to freeze the account or
+                    // change the balance while it runs, and both must still be honoured.
+                    if (fromRecord.isFrozen() || toRecord.isFrozen()) {
+                        return PayResult.frozen();
+                    }
+
+                    if (currentConfig.payCooldownMs() > 0) {
+                        long last = lastPayTime.getOrDefault(fromId, 0L);
+                        long remaining = currentConfig.payCooldownMs() - (System.currentTimeMillis() - last);
+                        if (remaining > 0) {
+                            return PayResult.onCooldown(remaining);
+                        }
+                        if (last != 0L) {
+                            lastPayTime.remove(fromId, last);
+                        }
+                    }
+
+                    BigDecimal fromBefore = fromRecord.getBalance(currency.id());
+                    if (fromBefore.compareTo(scaled) < 0) {
+                        return PayResult.insufficientFunds();
+                    }
+
+                    BigDecimal fromAfter = fromBefore.subtract(scaled);
+                    BigDecimal toBefore = toRecord.getBalance(currency.id());
+                    BigDecimal toAfter = toBefore.add(received);
+
+                    if (currency.maxBalance() != null && toAfter.compareTo(currency.maxBalance()) > 0) {
+                        return PayResult.balanceLimit();
+                    }
+
+                    fromRecord.setBalance(currency.id(), fromAfter);
+                    toRecord.setBalance(currency.id(), toAfter);
+                    lastPayTime.put(fromId, System.currentTimeMillis());
+
+                    long now = System.currentTimeMillis();
+                    transactionLogger.accept(new TransactionEntry(TransactionType.PAY_SENT, toId, fromId, scaled, fromBefore, fromAfter, now, null, null, currency.id()));
+                    transactionLogger.accept(new TransactionEntry(TransactionType.PAY_RECEIVED, fromId, toId, received, toBefore, toAfter, now, null, null, currency.id()));
+
+                    // Fail-open: if the treasury is missing, frozen or above its cap, the tax is
+                    // burned exactly like the legacy behaviour instead of failing the payment.
+                    boolean treasuryLive = treasuryRecord != null
+                            && accountRegistry.isLive(AccountService.TREASURY_ACCOUNT_ID, treasuryRecord);
+                    if (tax.signum() > 0 && treasuryLive && !treasuryRecord.isFrozen()) {
+                        BigDecimal treasuryBefore = treasuryRecord.getBalance(currency.id());
+                        BigDecimal treasuryAfter = treasuryBefore.add(tax);
+                        if (currency.maxBalance() == null || treasuryAfter.compareTo(currency.maxBalance()) <= 0) {
+                            treasuryRecord.setBalance(currency.id(), treasuryAfter);
+                            transactionLogger.accept(new TransactionEntry(
+                                    TransactionType.TAX,
+                                    fromId,
+                                    AccountService.TREASURY_ACCOUNT_ID,
+                                    tax,
+                                    treasuryBefore,
+                                    treasuryAfter,
+                                    now,
+                                    null,
+                                    null,
+                                    currency.id()));
+                            treasuryChange[0] = treasuryBefore;
+                            treasuryChange[1] = treasuryAfter;
+                        }
+                    }
+
+                    completedEvent[0] = new PayCompletedEvent(
+                            fromId,
+                            toId,
+                            scaled,
+                            received,
+                            tax,
+                            fromBefore,
+                            fromAfter,
+                            toBefore,
+                            toAfter,
+                            currency.id());
+                    return PayResult.success(scaled, received, tax);
+                });
+
+                if (!result.isSuccess()) {
+                    return result;
                 }
-
-                BigDecimal fromBefore = fromRecord.getBalance(currency.id());
-                if (fromBefore.compareTo(scaled) < 0) {
-                    return PayResult.insufficientFunds();
+                PayCompletedEvent event = completedEvent[0];
+                eventDispatcher.dispatchNotification(event);
+                eventDispatcher.dispatchNotification(new BalanceChangedEvent(fromId, event.getFromBalanceBefore(),
+                            event.getFromBalanceAfter(), BalanceChangeEvent.Reason.PAY_SENT, currency.id()));
+                eventDispatcher.dispatchNotification(new BalanceChangedEvent(toId, event.getToBalanceBefore(),
+                            event.getToBalanceAfter(), BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id()));
+                if (treasuryChange[0] != null) {
+                    eventDispatcher.dispatchNotification(new BalanceChangedEvent(
+                            AccountService.TREASURY_ACCOUNT_ID, treasuryChange[0], treasuryChange[1],
+                            BalanceChangeEvent.Reason.GIVE, currency.id()));
                 }
-
-                BigDecimal fromAfter = fromBefore.subtract(scaled);
-                BigDecimal toBefore = toRecord.getBalance(currency.id());
-                BigDecimal toAfter = toBefore.add(received);
-
-                if (currency.maxBalance() != null && toAfter.compareTo(currency.maxBalance()) > 0) {
-                    return PayResult.balanceLimit();
-                }
-
-                fromRecord.setBalance(currency.id(), fromAfter);
-                toRecord.setBalance(currency.id(), toAfter);
-                lastPayTime.put(fromId, System.currentTimeMillis());
-
-                long now = System.currentTimeMillis();
-                transactionLogger.accept(new TransactionEntry(TransactionType.PAY_SENT, toId, fromId, scaled, fromBefore, fromAfter, now, null, null, currency.id()));
-                transactionLogger.accept(new TransactionEntry(TransactionType.PAY_RECEIVED, fromId, toId, received, toBefore, toAfter, now, null, null, currency.id()));
-                completedEvent = new PayCompletedEvent(
-                        fromId,
-                        toId,
-                        scaled,
-                        received,
-                        tax,
-                        fromBefore,
-                        fromAfter,
-                        toBefore,
-                        toAfter,
-                        currency.id());
+                leaderboardDirtyMarker.accept(currency.id());
+                return result;
+            }
+        } finally {
+            if (treasuryLease != null) {
+                treasuryLease.close();
             }
         }
-            eventDispatcher.dispatchNotification(completedEvent);
-            eventDispatcher.dispatchNotification(new BalanceChangedEvent(fromId, completedEvent.getFromBalanceBefore(),
-                        completedEvent.getFromBalanceAfter(), BalanceChangeEvent.Reason.PAY_SENT, currency.id()));
-            eventDispatcher.dispatchNotification(new BalanceChangedEvent(toId, completedEvent.getToBalanceBefore(),
-                        completedEvent.getToBalanceAfter(), BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id()));
-            leaderboardDirtyMarker.accept(currency.id());
-            return PayResult.success(scaled, received, tax);
+    }
+
+    private static PayResult withLocks(List<AccountRecord> records, Supplier<PayResult> action) {
+        records.sort(Comparator.comparing(AccountRecord::getId));
+        return withLocks(records, 0, action);
+    }
+
+    private static PayResult withLocks(List<AccountRecord> records, int index, Supplier<PayResult> action) {
+        if (index >= records.size()) {
+            return action.get();
+        }
+        synchronized (records.get(index)) {
+            return withLocks(records, index + 1, action);
         }
     }
 

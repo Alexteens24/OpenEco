@@ -122,6 +122,7 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
         return switch (service.deleteAccountDetailed(validatedId)) {
             case DELETED -> AccountOperationResult.deleted(current);
             case NOT_FOUND -> AccountOperationResult.notFound();
+            case PROTECTED -> AccountOperationResult.failed(current, "System accounts cannot be deleted");
             case FAILED -> AccountOperationResult.failed(current, "Account delete failed");
         };
     }
@@ -650,6 +651,7 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
             case UNCHANGED -> AccountOperationResult.unchanged(current);
             case NAME_IN_USE -> AccountOperationResult.nameInUse(current);
             case INVALID_NAME -> AccountOperationResult.failed(current, "Invalid account name");
+            case PROTECTED -> AccountOperationResult.failed(current, "System accounts cannot be renamed");
             case CANCELLED -> AccountOperationResult.failed(current, "Account rename was cancelled or could not be applied");
         };
     }
@@ -697,6 +699,7 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
             case PAY_RECEIVED -> TransactionKind.PAY_RECEIVED;
             case EXCHANGE_OUT -> TransactionKind.EXCHANGE_OUT;
             case EXCHANGE_IN -> TransactionKind.EXCHANGE_IN;
+            case TAX -> TransactionKind.TAX;
         };
     }
 
@@ -710,6 +713,7 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
             case PAY_RECEIVED -> TransactionType.PAY_RECEIVED;
             case EXCHANGE_OUT -> TransactionType.EXCHANGE_OUT;
             case EXCHANGE_IN -> TransactionType.EXCHANGE_IN;
+            case TAX -> TransactionType.TAX;
         };
     }
 
