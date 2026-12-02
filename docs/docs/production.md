@@ -78,7 +78,7 @@ history:
   retention-days: -1
 
 account-loading:
-  mode: eager                     # Use lazy for very large account sets
+  mode: lazy                      # Default; eager preloads every account at startup
   lazy:
     cache:
       enabled: true               # Retain the hot working set
@@ -91,7 +91,7 @@ account-loading:
 - `pay.confirm-above` adds a click-to-confirm step for large payments. Set it when accidental large transfers are a real risk; leave it at `0` on servers where a confirm prompt would just add friction.
 - `pay.tax-destination: treasury` keeps tax inside the economy on a hidden server account instead of burning it. The account is excluded from `/baltop` and cannot be deleted, frozen, or renamed.
 - `history.retention-days: -1` keeps all history; positive values prune in the background.
-- Start with `account-loading.mode: eager`. For large long-lived datasets, stage `lazy` mode and monitor cold DB latency. Keep `account-loading.lazy.cache.enabled: true` for a bounded hot set, or disable it when minimizing retained clean records matters more than repeated database reads.
+- Start with the default `account-loading.mode: lazy` and monitor cold DB latency. Smaller servers can switch to `eager` to preload every account at startup and trade startup load for fully warm lookups. Keep `account-loading.lazy.cache.enabled: true` for a bounded hot set, or disable it when minimizing retained clean records matters more than repeated database reads.
 
 ## Backups
 

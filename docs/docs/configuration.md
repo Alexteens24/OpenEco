@@ -154,8 +154,8 @@ Seconds between automatic background saves. Must be greater than `0`. Lower valu
 
 <ConfigGroup name="account-loading">
 
-<ConfigProperty name="mode" value="eager" type="string">
-`eager` loads every account at startup. `lazy` reads accounts from the database on demand. **Restart required.**
+<ConfigProperty name="mode" value="lazy" type="string">
+`lazy` (default) reads accounts from the database on demand. `eager` loads every account at startup. **Restart required.**
 </ConfigProperty>
 
 <ConfigProperty name="lazy.cache.enabled" value="true" type="boolean">
@@ -368,7 +368,7 @@ persistence:
   autosave-interval-seconds: 30
 
 account-loading:
-  mode: eager
+  mode: lazy
   lazy:
     cache:
       enabled: true

@@ -1063,6 +1063,7 @@ class AccountServicePersistenceIntegrationTest {
         config.set("pay.min-amount", 0.01);
         config.set("baltop.refresh-interval-seconds", 30);
         config.set("history.retention-days", retentionDays);
+        config.set("account-loading.mode", "eager");
         return config;
     }
 
@@ -1088,6 +1089,7 @@ class AccountServicePersistenceIntegrationTest {
         config.set("pay.min-amount", 0.01);
         config.set("baltop.refresh-interval-seconds", 30);
         config.set("history.retention-days", -1);
+        config.set("account-loading.mode", "eager");
         return config;
     }
 

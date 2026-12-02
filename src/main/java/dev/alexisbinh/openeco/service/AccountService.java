@@ -185,7 +185,7 @@ public class AccountService {
 
     private void readConfig(FileConfiguration config) {
         EconomyConfigSnapshot updated = EconomyConfigSnapshot.from(config);
-        String loadingMode = config.getString("account-loading.mode", "eager");
+        String loadingMode = config.getString("account-loading.mode", "lazy");
         if (loadingMode == null || (!loadingMode.equalsIgnoreCase("eager") && !loadingMode.equalsIgnoreCase("lazy"))) {
             throw new IllegalArgumentException("account-loading.mode must be eager or lazy");
         }
