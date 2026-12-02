@@ -30,7 +30,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
-public class EcoCommand implements CommandExecutor, TabCompleter {
+public class EcoCommand implements TabExecutor {
 
     private static final List<String> SUBCOMMANDS = Arrays.asList("give", "take", "set", "reset", "delete", "freeze", "unfreeze", "rename", "reload");
 

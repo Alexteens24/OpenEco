@@ -16,10 +16,13 @@
 
 package dev.alexisbinh.openeco;
 
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.junit.jupiter.api.Test;
 
+import java.io.BufferedReader;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,29 +41,48 @@ class PluginDescriptorTest {
             "compileOnly\\(\"([^:\"]+):([^:\"]+):([^\"]+)\"");
 
     @Test
-    void pluginDescriptorPointsAtRealBootstrapClassAndProvidesCompatibilityAlias() throws Exception {
-        YamlConfiguration descriptor = loadPluginDescriptor();
+    void pluginDescriptorPointsAtRealEntrypointsAndProvidesCompatibilityAlias() throws Exception {
+        YamlConfiguration descriptor = loadResource("paper-plugin.yml");
 
         assertEquals("dev.alexisbinh.openeco.OpenEcoPlugin", descriptor.getString("main"));
+        assertEquals("dev.alexisbinh.openeco.OpenEcoLoader", descriptor.getString("loader"));
         assertEquals("openeco", descriptor.getString("name"));
+        assertTrue(descriptor.getBoolean("has-open-classloader"));
         assertTrue(descriptor.getStringList("provides").contains("OpenEco"));
     }
 
     @Test
-    void pluginYmlRuntimeLibrariesMatchBuildGradleVersions() throws Exception {
-        Map<String, String> buildVersions = extractCompileOnlyVersions(Path.of("build.gradle.kts"));
-        YamlConfiguration descriptor = loadPluginDescriptor();
+    void vaultLoadsAfterOpenEcoSoConsumersSeeTheEconomyService() throws Exception {
+        YamlConfiguration descriptor = loadResource("paper-plugin.yml");
 
-        for (String coordinate : descriptor.getStringList("libraries")) {
+        ConfigurationSection server = descriptor.getConfigurationSection("dependencies.server");
+        assertNotNull(server, "paper-plugin.yml must declare server dependencies");
+        ConfigurationSection vault = server.getConfigurationSection("Vault");
+        assertNotNull(vault, "Vault dependency missing");
+        assertEquals("AFTER", vault.getString("load"));
+        assertTrue(vault.getBoolean("required"));
+        assertTrue(vault.getBoolean("join-classpath"));
+
+        assertEquals("BEFORE", server.getConfigurationSection("PlaceholderAPI").getString("load"));
+    }
+
+    @Test
+    void runtimeLibrariesMatchBuildGradleVersions() throws Exception {
+        Map<String, String> buildVersions = extractCompileOnlyVersions(Path.of("build.gradle.kts"));
+
+        int checked = 0;
+        for (String coordinate : loadRuntimeLibraries()) {
             String[] parts = coordinate.split(":");
             assertEquals(3, parts.length, "library coordinate must be group:artifact:version: " + coordinate);
             String key = parts[0] + ":" + parts[1];
             assertTrue(buildVersions.containsKey(key),
-                    () -> "plugin.yml declares " + key + " but build.gradle.kts has no compileOnly entry");
+                    () -> "openeco-libraries.txt declares " + key + " but build.gradle.kts has no compileOnly entry");
             assertEquals(buildVersions.get(key), parts[2],
-                    () -> "plugin.yml version for " + key
-                            + " must match build.gradle.kts (Dependabot does not update plugin.yml)");
+                    () -> "openeco-libraries.txt version for " + key
+                            + " must match build.gradle.kts (Dependabot does not update the descriptor)");
+            checked++;
         }
+        assertTrue(checked >= 6, "expected the six runtime libraries, found " + checked);
     }
 
     private static Map<String, String> extractCompileOnlyVersions(Path buildFile) throws Exception {
@@ -73,12 +95,26 @@ class PluginDescriptorTest {
         return versions;
     }
 
-    private static YamlConfiguration loadPluginDescriptor() throws Exception {
-        try (InputStream stream = PluginDescriptorTest.class.getClassLoader().getResourceAsStream("plugin.yml")) {
-            assertNotNull(stream, "plugin.yml must be present on the test classpath");
-            YamlConfiguration descriptor = new YamlConfiguration();
-            descriptor.loadFromString(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
-            return descriptor;
+    private static java.util.List<String> loadRuntimeLibraries() throws Exception {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                openResource("openeco-libraries.txt"), StandardCharsets.UTF_8))) {
+            return reader.lines().map(String::trim)
+                    .filter(line -> !line.isEmpty() && !line.startsWith("#"))
+                    .toList();
         }
+    }
+
+    private static YamlConfiguration loadResource(String name) throws Exception {
+        YamlConfiguration descriptor = new YamlConfiguration();
+        try (InputStream stream = openResource(name)) {
+            descriptor.loadFromString(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        return descriptor;
+    }
+
+    private static InputStream openResource(String name) {
+        InputStream stream = PluginDescriptorTest.class.getClassLoader().getResourceAsStream(name);
+        assertNotNull(stream, name + " must be present on the test classpath");
+        return stream;
     }
 }

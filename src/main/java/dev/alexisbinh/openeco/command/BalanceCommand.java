@@ -20,9 +20,8 @@ import dev.alexisbinh.openeco.Messages;
 import dev.alexisbinh.openeco.service.AccountService;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import org.bukkit.command.Command;
-import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
-import org.bukkit.command.TabCompleter;
+import org.bukkit.command.TabExecutor;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -30,7 +29,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.util.Collections;
 import java.util.List;
 
-public class BalanceCommand implements CommandExecutor, TabCompleter {
+public class BalanceCommand implements TabExecutor {
 
     private final AccountService service;
     private final Messages messages;

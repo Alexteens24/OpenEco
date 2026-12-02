@@ -27,7 +27,7 @@ features:
     details: Drop-in economy provider for Vault and VaultUnlocked. Works with existing shop, job, and reward plugins that depend on Vault.
     link: /docs/installation
   - title: Folia ready
-    details: Region-aware schedulers for player-facing work. folia-supported in plugin.yml.
+    details: Region-aware schedulers for player-facing work. folia-supported in paper-plugin.yml.
     link: /docs/installation
   - title: Network handoff
     details: Optional cross-server mode flushes and refreshes accounts during proxy transfers when backends share one remote database.
