@@ -19,6 +19,7 @@ package dev.alexisbinh.openeco.command;
 import dev.alexisbinh.openeco.Messages;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.TransactionEntry;
+import dev.alexisbinh.openeco.model.TransactionType;
 import dev.alexisbinh.openeco.service.AccountService;
 import dev.alexisbinh.openeco.ui.ChatPagination;
 import dev.alexisbinh.openeco.ui.NavButton;
@@ -330,7 +331,12 @@ public class HistoryCommand implements TabExecutor {
         String amount = service.format(entry.getAmount(), currencyId);
         String balance = service.format(entry.getBalanceAfter(), currencyId);
 
-        if (entry.hasMetadata()) {
+        // /eco give|take|set|reset store their actor as "admin:<name>" or "console".
+        // Those entries keep the familiar lines; other sources (addon metadata) stay custom.
+        boolean customRendering = entry.hasMetadata()
+                && (entry.getNote() != null || !isAdminType(entry.getType())
+                    || !isAdminSource(entry.getSource()));
+        if (customRendering) {
             return messages.getOrDefault("history-custom",
                     "<dark_gray>[<date>] <aqua><kind> <yellow><amount> <gray>(<details>)",
                     Placeholder.unparsed("date", date),
@@ -362,7 +368,19 @@ public class HistoryCommand implements TabExecutor {
                 Placeholder.unparsed("amount", amount),
                 Placeholder.unparsed("balance", balance),
                 Placeholder.unparsed("counterpart", counterpart),
+                Placeholder.unparsed("source", entry.getSource() != null ? entry.getSource() : ""),
                 Placeholder.unparsed("note", entry.getNote() != null ? entry.getNote() : ""));
+    }
+
+    private static boolean isAdminType(TransactionType type) {
+        return switch (type) {
+            case GIVE, TAKE, SET, RESET -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isAdminSource(@Nullable String source) {
+        return source != null && (source.equals("console") || source.startsWith("admin:"));
     }
 
     private static String signedAmount(TransactionEntry entry, String formattedAmount) {

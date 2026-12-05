@@ -23,6 +23,7 @@ import dev.alexisbinh.openeco.service.AccountService;
 import dev.alexisbinh.openeco.service.EconomyOperationResponse;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import org.bukkit.command.*;
+import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 
 import java.math.BigDecimal;
@@ -228,7 +229,7 @@ public class EcoCommand implements TabExecutor {
                 messages.send(sender, "unknown-currency");
                 return true;
             }
-            var res = service.reset(target.getId(), currencyId);
+            var res = service.reset(target.getId(), currencyId, adminSource(sender));
             if (!res.transactionSuccess()) {
                 messages.sendOrDefault(sender, "eco-failed",
                         "<red>Failed: <gray><reason>",
@@ -289,7 +290,8 @@ public class EcoCommand implements TabExecutor {
 
         switch (sub) {
             case "give" -> {
-                EconomyOperationResponse res = service.deposit(target.getId(), currencyId, amount);
+                EconomyOperationResponse res = service.deposit(target.getId(), currencyId, amount,
+                        adminSource(sender));
                 if (!res.transactionSuccess()) {
                     String limit = service.getFormattedMaxBalance(currencyId);
                     if (limit != null && res.failureReason() == EconomyOperationResponse.FailureReason.BALANCE_LIMIT) {
@@ -308,7 +310,8 @@ public class EcoCommand implements TabExecutor {
                     Placeholder.unparsed("balance", service.format(res.balance(), currencyId)));
             }
             case "take" -> {
-                EconomyOperationResponse res = service.withdraw(target.getId(), currencyId, amount);
+                EconomyOperationResponse res = service.withdraw(target.getId(), currencyId, amount,
+                        adminSource(sender));
                 if (!res.transactionSuccess()) {
                     messages.send(sender, "eco-take-failed",
                             Placeholder.unparsed("player", target.getLastKnownName()));
@@ -320,7 +323,8 @@ public class EcoCommand implements TabExecutor {
                         Placeholder.unparsed("balance", service.format(res.balance(), currencyId)));
             }
             case "set" -> {
-                EconomyOperationResponse res = service.set(target.getId(), currencyId, amount);
+                EconomyOperationResponse res = service.set(target.getId(), currencyId, amount,
+                        adminSource(sender));
                 if (!res.transactionSuccess()) {
                     String limit = service.getFormattedMaxBalance(currencyId);
                     if (limit != null && res.failureReason() == EconomyOperationResponse.FailureReason.BALANCE_LIMIT) {
@@ -378,5 +382,9 @@ public class EcoCommand implements TabExecutor {
             }
         }
         return Collections.emptyList();
+    }
+
+    private static String adminSource(CommandSender sender) {
+        return sender instanceof Player ? "admin:" + sender.getName() : "console";
     }
 }

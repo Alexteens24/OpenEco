@@ -228,6 +228,10 @@ final class EconomyOperations {
     }
 
     EconomyOperationResponse withdraw(UUID id, String currencyId, BigDecimal amount) {
+        return withdraw(id, currencyId, amount, null);
+    }
+
+    EconomyOperationResponse withdraw(UUID id, String currencyId, BigDecimal amount, String source) {
         EconomyConfigSnapshot currentConfig = configSupplier.get();
         CurrencyDefinition currency = resolveCurrency(currentConfig, currencyId);
         if (currency == null) {
@@ -287,7 +291,7 @@ final class EconomyOperations {
 
             record.setBalance(currency.id(), newBalance);
             transactionLogger.accept(new TransactionEntry(
-                    TransactionType.TAKE, null, id, scaled, before, newBalance, System.currentTimeMillis(), null, null, currency.id()));
+                    TransactionType.TAKE, null, id, scaled, before, newBalance, System.currentTimeMillis(), source, null, currency.id()));
             completedEvent = new BalanceChangedEvent(id, before, newBalance, BalanceChangeEvent.Reason.TAKE, currency.id());
         }
             eventDispatcher.dispatchNotification(completedEvent);
@@ -301,6 +305,10 @@ final class EconomyOperations {
     }
 
     EconomyOperationResponse set(UUID id, String currencyId, BigDecimal amount) {
+        return set(id, currencyId, amount, null);
+    }
+
+    EconomyOperationResponse set(UUID id, String currencyId, BigDecimal amount, String source) {
         if (amount.compareTo(BigDecimal.ZERO) < 0) {
             return failure(FailureReason.INVALID_AMOUNT, amount, BigDecimal.ZERO, "Amount cannot be negative");
         }
@@ -359,7 +367,7 @@ final class EconomyOperations {
 
             record.setBalance(currency.id(), scaled);
             transactionLogger.accept(new TransactionEntry(
-                    TransactionType.SET, null, id, scaled, before, scaled, System.currentTimeMillis(), null, null, currency.id()));
+                    TransactionType.SET, null, id, scaled, before, scaled, System.currentTimeMillis(), source, null, currency.id()));
             completedEvent = new BalanceChangedEvent(id, before, scaled, BalanceChangeEvent.Reason.SET, currency.id());
         }
             eventDispatcher.dispatchNotification(completedEvent);
@@ -373,6 +381,10 @@ final class EconomyOperations {
     }
 
     EconomyOperationResponse reset(UUID id, String currencyId) {
+        return reset(id, currencyId, null);
+    }
+
+    EconomyOperationResponse reset(UUID id, String currencyId, String source) {
         EconomyConfigSnapshot currentConfig = configSupplier.get();
         CurrencyDefinition currency = resolveCurrency(currentConfig, currencyId);
         if (currency == null) {
@@ -420,7 +432,7 @@ final class EconomyOperations {
             record.setBalance(currency.id(), startingBalance);
             transactionLogger.accept(new TransactionEntry(
                     TransactionType.RESET, null, id, startingBalance, before, startingBalance,
-                    System.currentTimeMillis(), null, null, currency.id()));
+                    System.currentTimeMillis(), source, null, currency.id()));
             completedEvent = new BalanceChangedEvent(id, before, startingBalance, BalanceChangeEvent.Reason.RESET, currency.id());
         }
             eventDispatcher.dispatchNotification(completedEvent);

@@ -304,6 +304,43 @@ class EconomyOperationsTest {
         assertTrue(logged.isEmpty());
     }
 
+    // ── audit source ──────────────────────────────────────────────────────────
+
+    @Test
+    void deposit_persistsAuditSource() {
+        ops.deposit(aliceId, config.currencyId(), new BigDecimal("1.00"), "admin:Alex");
+
+        assertEquals("admin:Alex", logged.getFirst().getSource());
+    }
+
+    @Test
+    void withdraw_persistsAuditSource() {
+        ops.withdraw(aliceId, config.currencyId(), new BigDecimal("1.00"), "admin:Alex");
+
+        assertEquals("admin:Alex", logged.getFirst().getSource());
+    }
+
+    @Test
+    void set_persistsAuditSource() {
+        ops.set(aliceId, config.currencyId(), new BigDecimal("7.00"), "admin:Alex");
+
+        assertEquals("admin:Alex", logged.getFirst().getSource());
+    }
+
+    @Test
+    void reset_persistsAuditSource() {
+        ops.reset(aliceId, config.currencyId(), "console");
+
+        assertEquals("console", logged.getFirst().getSource());
+    }
+
+    @Test
+    void withdraw_withoutSource_logsNullSource() {
+        ops.withdraw(aliceId, config.currencyId(), new BigDecimal("1.00"));
+
+        assertNull(logged.getFirst().getSource());
+    }
+
     // ── pay ───────────────────────────────────────────────────────────────────
 
     @Test

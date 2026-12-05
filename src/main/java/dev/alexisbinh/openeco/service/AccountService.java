@@ -851,7 +851,13 @@ public class AccountService {
     }
 
     public EconomyOperationResponse withdraw(UUID id, String currencyId, BigDecimal amount) {
-        return eventDispatcher.runOnDispatchThread(() -> economyOperations.withdraw(id, currencyId, amount));
+        return withdraw(id, currencyId, amount, null);
+    }
+
+    public EconomyOperationResponse withdraw(UUID id, String currencyId, BigDecimal amount,
+                                             @Nullable String source) {
+        return eventDispatcher.runOnDispatchThread(
+                () -> economyOperations.withdraw(id, currencyId, amount, source));
     }
 
     public EconomyOperationResponse set(UUID id, BigDecimal amount) {
@@ -859,7 +865,13 @@ public class AccountService {
     }
 
     public EconomyOperationResponse set(UUID id, String currencyId, BigDecimal amount) {
-        return eventDispatcher.runOnDispatchThread(() -> economyOperations.set(id, currencyId, amount));
+        return set(id, currencyId, amount, null);
+    }
+
+    public EconomyOperationResponse set(UUID id, String currencyId, BigDecimal amount,
+                                        @Nullable String source) {
+        return eventDispatcher.runOnDispatchThread(
+                () -> economyOperations.set(id, currencyId, amount, source));
     }
 
     public EconomyOperationResponse reset(UUID id) {
@@ -867,7 +879,12 @@ public class AccountService {
     }
 
     public EconomyOperationResponse reset(UUID id, String currencyId) {
-        return eventDispatcher.runOnDispatchThread(() -> economyOperations.reset(id, currencyId));
+        return reset(id, currencyId, null);
+    }
+
+    public EconomyOperationResponse reset(UUID id, String currencyId, @Nullable String source) {
+        return eventDispatcher.runOnDispatchThread(
+                () -> economyOperations.reset(id, currencyId, source));
     }
 
     /**

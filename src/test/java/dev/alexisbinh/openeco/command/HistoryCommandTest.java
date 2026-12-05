@@ -18,10 +18,14 @@ package dev.alexisbinh.openeco.command;
 
 import dev.alexisbinh.openeco.Messages;
 import dev.alexisbinh.openeco.model.AccountRecord;
+import dev.alexisbinh.openeco.model.TransactionEntry;
+import dev.alexisbinh.openeco.model.TransactionType;
 import dev.alexisbinh.openeco.service.AccountService;
 import io.papermc.paper.threadedregions.scheduler.AsyncScheduler;
 import io.papermc.paper.threadedregions.scheduler.EntityScheduler;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Server;
 import org.bukkit.command.Command;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -30,6 +34,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -41,10 +46,12 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.logging.Logger;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -86,6 +93,8 @@ class HistoryCommandTest {
         messagesConfig.set("messages.account-not-found", "missing <player>");
         messagesConfig.set("messages.unknown-currency", "unknown-currency");
         messagesConfig.set("messages.history-error", "history-error");
+        messagesConfig.set("messages.history-give", "give src=<source> amount=<amount>");
+        messagesConfig.set("messages.history-custom", "custom src=<source>");
 
         historyCommand = new HistoryCommand(service, plugin, new Messages(messagesConfig));
 
@@ -136,5 +145,53 @@ class HistoryCommandTest {
         verify(service).countTransactions(selfId, "gems");
         verify(service).getTransactions(selfId, "gems", 1, 10);
         verify(service, never()).findByName("gems");
+    }
+
+    @Test
+    void rendersAuditSourceInStandardHistoryLine() throws Exception {
+        UUID selfId = UUID.randomUUID();
+        when(player.getUniqueId()).thenReturn(selfId);
+        when(player.getName()).thenReturn("Caller");
+        when(service.hasCurrency("coins")).thenReturn(true);
+        when(service.countTransactions(selfId, "coins")).thenReturn(1);
+        when(service.getTransactions(selfId, "coins", 1, 10)).thenReturn(List.of(
+                new TransactionEntry(TransactionType.GIVE, null, selfId,
+                        new BigDecimal("5"), new BigDecimal("5"), new BigDecimal("10"),
+                        System.currentTimeMillis(), "admin:Alex", null, "coins")));
+        when(service.loadAccountNames(any())).thenReturn(Map.of());
+        when(service.format(any(BigDecimal.class), anyString())).thenReturn("5");
+
+        historyCommand.onCommand(player, command, "history", new String[]{"self"});
+
+        ArgumentCaptor<Component> captor = ArgumentCaptor.forClass(Component.class);
+        verify(player, atLeastOnce()).sendMessage(captor.capture());
+        String rendered = captor.getAllValues().stream()
+                .map(PlainTextComponentSerializer.plainText()::serialize)
+                .reduce("", (a, b) -> a + "\n" + b);
+        assertTrue(rendered.contains("src=admin:Alex"), rendered);
+    }
+
+    @Test
+    void addonSourceOnAdminTypeStillRendersCustomLine() throws Exception {
+        UUID selfId = UUID.randomUUID();
+        when(player.getUniqueId()).thenReturn(selfId);
+        when(player.getName()).thenReturn("Caller");
+        when(service.hasCurrency("coins")).thenReturn(true);
+        when(service.countTransactions(selfId, "coins")).thenReturn(1);
+        when(service.getTransactions(selfId, "coins", 1, 10)).thenReturn(List.of(
+                new TransactionEntry(TransactionType.GIVE, null, selfId,
+                        new BigDecimal("5"), new BigDecimal("5"), new BigDecimal("10"),
+                        System.currentTimeMillis(), "quest-plugin", null, "coins")));
+        when(service.loadAccountNames(any())).thenReturn(Map.of());
+        when(service.format(any(BigDecimal.class), anyString())).thenReturn("5");
+
+        historyCommand.onCommand(player, command, "history", new String[]{"self"});
+
+        ArgumentCaptor<Component> captor = ArgumentCaptor.forClass(Component.class);
+        verify(player, atLeastOnce()).sendMessage(captor.capture());
+        String rendered = captor.getAllValues().stream()
+                .map(PlainTextComponentSerializer.plainText()::serialize)
+                .reduce("", (a, b) -> a + "\n" + b);
+        assertTrue(rendered.contains("custom src=quest-plugin"), rendered);
     }
 }
