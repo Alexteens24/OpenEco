@@ -22,6 +22,8 @@ Dirty account snapshots flush on the autosave interval and on normal shutdown.
 
 Transaction history is written on a dedicated single-thread executor. Before a dirty balance batch is persisted, OpenEco waits for older queued history writes so persisted balances do not outrun their audit trail.
 
+Admin balance changes (`/eco give|take|set|reset`) store the acting sender in the history `source` column: `admin:<name>` for in-game administrators and `console` for the console. Rows written before this behavior existed have no source. History message templates can render the value with `<source>`; the default templates do not use it.
+
 ### Treasury and tax routing
 
 With `pay.tax-destination: treasury`, pay tax is credited to a hidden system account instead of being removed from the economy. The account uses a fixed UUID, starts at zero, receives no starting balance, and is kept in sync with `pay.treasury-account-name` at startup and reload. It is excluded from leaderboards, account counts, and tab completion, and cannot be renamed, deleted, or frozen. If the treasury account is unavailable, frozen, or above the currency cap, tax on that payment falls back to burn.
@@ -47,6 +49,16 @@ When `cross-server.enabled` is true:
 3. `openeco:sync` plugin messaging channel for proxy-triggered flush/refresh.
 
 This is handoff sync, not real-time global replication. Balances are not broadcast live to every backend.
+
+### Write conflicts
+
+Flushes are last-writer-wins. A dirty account is written by updating its `accounts` row and replacing all of its `account_balances` rows from the in-memory snapshot; there is no version or compare-and-set check. On a single server this is safe because the registry serializes writes per account. It is unsafe when two processes write the same account:
+
+- two backends holding the same account at once (the one-authority rule is violated),
+- a migration or backup restore pointed at a database a live server is still writing,
+- manual SQL edits while the server is running.
+
+In those cases the later write silently wins and can revert balances or drop currencies the other side added. If conflict detection is ever added, the natural place is the batch upsert: a `version` column with `UPDATE ... WHERE version = ?`, treating zero affected rows as a conflict to reload or reject.
 
 ## Crash semantics
 

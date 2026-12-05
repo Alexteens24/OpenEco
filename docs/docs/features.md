@@ -53,6 +53,8 @@ The same section tunes the dialogs themselves: per-command switches (keep chat f
 
 `/eco` provides give, take, set, reset, delete, freeze, unfreeze, rename, and reload subcommands. `/openecomigrate` handles economy plugin imports and storage backend migrations.
 
+Give, take, set, and reset record the acting sender as the history source (`admin:<name>`, or `console` for the console). The default history lines are unchanged; message templates may render the actor with the `<source>` placeholder.
+
 The treasury account used for tax routing is a system account: it is hidden from `/baltop` and tab completion, and `/eco delete`, `/eco freeze`, `/eco unfreeze`, and `/eco rename` refuse to modify it.
 
 `/eco reload` refreshes messages and most runtime rules. Storage backend changes, the `commands` section, `cross-server.enabled`, and `account-loading` changes require a restart.
