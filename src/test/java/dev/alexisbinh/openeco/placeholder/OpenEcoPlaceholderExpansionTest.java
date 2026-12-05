@@ -27,8 +27,13 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -70,5 +75,25 @@ class OpenEcoPlaceholderExpansionTest {
         assertEquals("Alice", expansion.onRequest(null, "top_1_name_gems"));
         assertEquals("5.00", expansion.onRequest(null, "top_1_balance_gems"));
         assertEquals("5 Gems", expansion.onRequest(null, "top_1_balance_formatted_gems"));
+    }
+
+    @Test
+    void lazyTopPlaceholderSharesSnapshotAcrossViewers() {
+        OfflinePlayer other = org.mockito.Mockito.mock(OfflinePlayer.class);
+        when(service.isLazyAccountModeEnabled()).thenReturn(true);
+        when(service.getLeaderboardRefreshIntervalMillis()).thenReturn(30_000L);
+        when(service.hasCurrency("gems")).thenReturn(true);
+        when(service.getLeaderboardEntry(1, "gems"))
+                .thenReturn(new LeaderboardEntry(accountId, "Alice", new BigDecimal("5.00")));
+        when(service.supplyAsync(org.mockito.ArgumentMatchers.<Supplier<String>>any()))
+                .thenAnswer(invocation -> CompletableFuture.completedFuture(
+                        invocation.<Supplier<String>>getArgument(0).get()));
+
+        expansion.onRequest(player, "top_1_name_gems");
+        assertEquals("Alice", expansion.onRequest(other, "top_1_name_gems"));
+
+        verify(service, times(1)).getLeaderboardEntry(1, "gems");
+        verify(player, never()).getUniqueId();
+        verify(other, never()).getUniqueId();
     }
 }

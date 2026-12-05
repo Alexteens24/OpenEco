@@ -58,7 +58,10 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
         if (player == null && !params.startsWith("top_")) return "";
         String fallback = fallback(params);
         if (fallback == null) return resolveRequest(player, params);
-        String owner = player == null ? "global" : player.getUniqueId().toString();
+        // Leaderboard placeholders return global data, so one snapshot serves every viewer.
+        String owner = player == null || params.startsWith("top_")
+                ? "global"
+                : player.getUniqueId().toString();
         long ttl = params.startsWith("rank") || params.startsWith("top_")
                 ? TimeUnit.MILLISECONDS.toNanos(service.getLeaderboardRefreshIntervalMillis())
                 : TimeUnit.SECONDS.toNanos(1);
