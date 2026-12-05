@@ -39,7 +39,7 @@ Plugin developers can integrate directly through `OpenEcoApi` registered in Bukk
 | Send money | `/pay <player> <amount> [currency]` |
 | Transaction history | `/history [player] [page] [currency]` |
 
-Pay supports configurable cooldown, tax percentage, minimum amount, and a confirmation threshold for large transfers. Tax is burned by default, or credited to a server-run treasury account when `pay.tax-destination: treasury`. Baltop uses lightweight snapshots refreshed in the background.
+Pay supports configurable cooldown, tax percentage, minimum amount, and a confirmation threshold for large transfers. Tax is burned by default, or credited to a server-run treasury account when `pay.tax-destination: treasury`. Baltop uses lightweight snapshots refreshed in the background, and accounts listed under `baltop.excluded-accounts` are hidden from it.
 
 ## Menus and chat
 

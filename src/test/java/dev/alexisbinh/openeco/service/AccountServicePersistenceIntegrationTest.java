@@ -508,6 +508,77 @@ class AccountServicePersistenceIntegrationTest {
     }
 
     @Test
+    void baltopExcludedAccountsAreHiddenInEagerModeAndAfterReload() throws Exception {
+        JdbcAccountRepository repository = new JdbcAccountRepository(
+                DatabaseDialect.H2, tempDir.toString(), "baltop-exclusions-eager-test");
+        try {
+            UUID aliceId = UUID.randomUUID();
+            UUID bobId = UUID.randomUUID();
+            AccountService writer = newService(repository);
+            assertTrue(writer.createAccount(aliceId, "Alice"));
+            assertTrue(writer.createAccount(bobId, "Bob"));
+            assertTrue(writer.deposit(aliceId, new BigDecimal("20.00")).transactionSuccess());
+            writer.shutdown();
+
+            AccountService service = newServiceWithConfig(repository, testConfig(0.0, -1));
+            service.loadAll();
+            assertEquals(2, service.getLeaderboardPage(0, 10).totalEntries());
+            assertEquals(2, service.getRankOf(bobId));
+
+            YamlConfiguration config = testConfig(0.0, -1);
+            config.set("baltop.excluded-accounts", List.of("bOb"));
+            service.reloadConfig(config);
+            service.refreshLeaderboards();
+
+            LeaderboardView view = service.getLeaderboardPage(0, 10);
+            assertEquals(1, view.totalEntries());
+            assertEquals(aliceId, view.entries().getFirst().accountId());
+            assertEquals(1, service.getRankOf(aliceId));
+            assertEquals(-1, service.getRankOf(bobId));
+            service.shutdown();
+        } finally {
+            repository.close();
+        }
+    }
+
+    @Test
+    void baltopExcludedAccountsAreHiddenInLazyMode() throws Exception {
+        JdbcAccountRepository repository = new JdbcAccountRepository(
+                DatabaseDialect.H2, tempDir.toString(), "baltop-exclusions-lazy-test");
+        try {
+            UUID aliceId = UUID.randomUUID();
+            UUID bobId = UUID.randomUUID();
+            UUID carolId = UUID.randomUUID();
+            AccountService writer = newService(repository);
+            assertTrue(writer.createAccount(aliceId, "Alice"));
+            assertTrue(writer.createAccount(bobId, "Bob"));
+            assertTrue(writer.createAccount(carolId, "Carol"));
+            assertTrue(writer.deposit(aliceId, new BigDecimal("20.00")).transactionSuccess());
+            assertTrue(writer.deposit(bobId, new BigDecimal("10.00")).transactionSuccess());
+            writer.shutdown();
+
+            YamlConfiguration config = testConfig(0.0, -1);
+            config.set("account-loading.mode", "lazy");
+            config.set("account-loading.lazy.cache.enabled", true);
+            config.set("account-loading.lazy.cache.maximum-size", 50_000);
+            config.set("account-loading.lazy.cache.expire-after-access-minutes", 30);
+            config.set("baltop.excluded-accounts", List.of("Carol", bobId.toString()));
+            AccountService reader = newServiceWithConfig(repository, config);
+            reader.loadAll();
+
+            LeaderboardView view = reader.getLeaderboardPage(0, 10);
+            assertEquals(1, view.totalEntries());
+            assertEquals(aliceId, view.entries().getFirst().accountId());
+            assertEquals(1, reader.getRankOf(aliceId));
+            assertEquals(-1, reader.getRankOf(bobId));
+            assertEquals(-1, reader.getRankOf(carolId));
+            reader.shutdown();
+        } finally {
+            repository.close();
+        }
+    }
+
+    @Test
     void lazyModeWithoutRetentionKeepsOnlineAndDirtyRecordsUntilSafeToEvict() throws Exception {
         JdbcAccountRepository repository = new JdbcAccountRepository(
                 DatabaseDialect.H2, tempDir.toString(), "lazy-no-retention-test");

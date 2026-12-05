@@ -134,6 +134,10 @@ baltop:
   page-size: 10
   # Seconds between background refreshes of dirty leaderboard snapshots
   refresh-interval-seconds: 30
+  # Account names or UUIDs hidden from /baltop, the top placeholders, and the
+  # leaderboard API. Name matching ignores case. System accounts such as the
+  # treasury are always hidden.
+  excluded-accounts: []
 
 history:
   # Must be greater than 0

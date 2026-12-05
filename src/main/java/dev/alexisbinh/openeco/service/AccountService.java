@@ -148,6 +148,7 @@ public class AccountService {
     private volatile boolean lazyCacheEnabled;
     private volatile int lazyCacheMaximumSize;
     private volatile long lazyCacheExpireNanos;
+    private volatile LeaderboardExclusions leaderboardExclusions = LeaderboardExclusions.EMPTY;
     private boolean accountLoadingModeInitialized;
 
     // Pay cooldown tracker
@@ -209,8 +210,10 @@ public class AccountService {
         this.lazyCacheMaximumSize = maximumSize;
         this.lazyCacheExpireNanos = TimeUnit.MINUTES.toNanos(expireMinutes);
         this.config = updated;
+        this.leaderboardExclusions = LeaderboardExclusions.of(config.getStringList("baltop.excluded-accounts"));
         syncConfiguredCurrencies(updated);
         leaderboardCache.configureCurrencies(updated.currencies().all().stream().map(CurrencyDefinition::id).toList());
+        leaderboardCache.markAllDirty();
     }
 
     public boolean isCrossServerEnabled() {
@@ -999,7 +1002,7 @@ public class AccountService {
         String resolvedCurrencyId = resolveCurrencyIdOrFallback(currencyId);
         if (lazyAccountMode) {
             try {
-                return repository.loadLeaderboardPage(resolvedCurrencyId, offset, limit);
+                return repository.loadLeaderboardPage(resolvedCurrencyId, offset, limit, leaderboardExclusions);
             } catch (SQLException e) {
                 throw new OpenEcoApiException("Failed to load leaderboard", e);
             }
@@ -1023,7 +1026,8 @@ public class AccountService {
     public int getRankOf(UUID accountId, String currencyId) {
         if (lazyAccountMode) {
             try {
-                return repository.loadLeaderboardRank(resolveCurrencyIdOrFallback(currencyId), accountId);
+                return repository.loadLeaderboardRank(resolveCurrencyIdOrFallback(currencyId), accountId,
+                        leaderboardExclusions);
             } catch (SQLException e) {
                 throw new OpenEcoApiException("Failed to load leaderboard rank", e);
             }
@@ -1033,8 +1037,11 @@ public class AccountService {
 
     private List<AccountRecord> leaderboardRecords() {
         List<AccountRecord> records = new ArrayList<>();
+        LeaderboardExclusions exclusions = leaderboardExclusions;
         for (AccountRecord record : accountRegistry.liveRecords()) {
-            if (!record.isSystemAccount()) records.add(record);
+            if (!record.isSystemAccount() && !exclusions.excludes(record.getId(), record.getLastKnownName())) {
+                records.add(record);
+            }
         }
         return records;
     }

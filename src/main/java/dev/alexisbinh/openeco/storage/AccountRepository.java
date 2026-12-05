@@ -17,6 +17,7 @@
 package dev.alexisbinh.openeco.storage;
 
 import dev.alexisbinh.openeco.model.AccountRecord;
+import dev.alexisbinh.openeco.service.LeaderboardExclusions;
 import dev.alexisbinh.openeco.service.LeaderboardView;
 
 import java.sql.SQLException;
@@ -105,9 +106,17 @@ public interface AccountRepository extends TransactionRepository {
     }
 
     default LeaderboardView loadLeaderboardPage(String currencyId, int offset, int limit) throws SQLException {
+        return loadLeaderboardPage(currencyId, offset, limit, LeaderboardExclusions.EMPTY);
+    }
+
+    default LeaderboardView loadLeaderboardPage(String currencyId, int offset, int limit,
+                                                LeaderboardExclusions exclusions) throws SQLException {
         List<AccountRecord> records = new java.util.ArrayList<>();
         for (AccountRecord record : loadAll()) {
-            if (!record.isSystemAccount()) records.add(record);
+            if (!record.isSystemAccount()
+                    && !exclusions.excludes(record.getId(), record.getLastKnownName())) {
+                records.add(record);
+            }
         }
         records.sort(java.util.Comparator
                 .comparing((AccountRecord record) -> record.getBalance(currencyId)).reversed()
@@ -123,9 +132,17 @@ public interface AccountRepository extends TransactionRepository {
     }
 
     default int loadLeaderboardRank(String currencyId, UUID accountId) throws SQLException {
+        return loadLeaderboardRank(currencyId, accountId, LeaderboardExclusions.EMPTY);
+    }
+
+    default int loadLeaderboardRank(String currencyId, UUID accountId,
+                                    LeaderboardExclusions exclusions) throws SQLException {
         List<AccountRecord> records = new java.util.ArrayList<>();
         for (AccountRecord record : loadAll()) {
-            if (!record.isSystemAccount()) records.add(record);
+            if (!record.isSystemAccount()
+                    && !exclusions.excludes(record.getId(), record.getLastKnownName())) {
+                records.add(record);
+            }
         }
         records.sort(java.util.Comparator
                 .comparing((AccountRecord record) -> record.getBalance(currencyId)).reversed()

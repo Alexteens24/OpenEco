@@ -22,6 +22,7 @@ import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.TransactionEntry;
 import dev.alexisbinh.openeco.model.TransactionType;
 import dev.alexisbinh.openeco.service.LeaderboardEntry;
+import dev.alexisbinh.openeco.service.LeaderboardExclusions;
 import dev.alexisbinh.openeco.service.LeaderboardView;
 import org.jetbrains.annotations.Nullable;
 
@@ -29,6 +30,7 @@ import java.math.BigDecimal;
 import java.sql.*;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -568,7 +570,8 @@ public class JdbcAccountRepository implements AccountRepository {
     }
 
     @Override
-    public LeaderboardView loadLeaderboardPage(String currencyId, int offset, int limit) throws SQLException {
+    public LeaderboardView loadLeaderboardPage(String currencyId, int offset, int limit,
+                                               LeaderboardExclusions exclusions) throws SQLException {
         int safeOffset = Math.max(0, offset);
         int safeLimit = Math.max(0, limit);
         List<LeaderboardEntry> entries = new ArrayList<>(safeLimit);
@@ -580,17 +583,19 @@ public class JdbcAccountRepository implements AccountRepository {
                 + ") AS currency_position FROM account_balances WHERE LOWER(currency_id)=LOWER(?)"
                 + ") currency_balances WHERE currency_position=1"
                 + ") b ON b.account_id=a.id "
-                + "WHERE a.is_system=FALSE "
-                + "ORDER BY leaderboard_balance DESC,LOWER(a.name),a.id LIMIT ? OFFSET ?";
+                + "WHERE a.is_system=FALSE" + exclusionClause(exclusions)
+                + " ORDER BY leaderboard_balance DESC,LOWER(a.name),a.id LIMIT ? OFFSET ?";
         try (Connection conn = dataSource.getConnection()) {
             boolean originalAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
-                int total = countAccounts(conn);
+                int total = countAccounts(conn, exclusions);
                 try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                    ps.setString(1, currencyId);
-                    ps.setInt(2, safeLimit);
-                    ps.setInt(3, safeOffset);
+                    int index = 1;
+                    ps.setString(index++, currencyId);
+                    index = bindExclusions(ps, index, exclusions);
+                    ps.setInt(index++, safeLimit);
+                    ps.setInt(index, safeOffset);
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
                             entries.add(new LeaderboardEntry(UUID.fromString(rs.getString("id")),
@@ -610,7 +615,8 @@ public class JdbcAccountRepository implements AccountRepository {
     }
 
     @Override
-    public int loadLeaderboardRank(String currencyId, UUID accountId) throws SQLException {
+    public int loadLeaderboardRank(String currencyId, UUID accountId,
+                                   LeaderboardExclusions exclusions) throws SQLException {
         String sql = "SELECT ranked_position FROM ("
                 + "SELECT a.id,ROW_NUMBER() OVER (ORDER BY COALESCE(b.balance,0) DESC,LOWER(a.name),a.id) AS ranked_position "
                 + "FROM accounts a LEFT JOIN ("
@@ -619,22 +625,59 @@ public class JdbcAccountRepository implements AccountRepository {
                 + "PARTITION BY account_id,LOWER(currency_id) ORDER BY updated_at DESC,currency_id"
                 + ") AS currency_position FROM account_balances WHERE LOWER(currency_id)=LOWER(?)"
                 + ") currency_balances WHERE currency_position=1"
-                + ") b ON b.account_id=a.id WHERE a.is_system=FALSE"
+                + ") b ON b.account_id=a.id WHERE a.is_system=FALSE" + exclusionClause(exclusions)
                 + ") ranked WHERE id=?";
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, currencyId);
-            ps.setString(2, accountId.toString());
+            int index = 1;
+            ps.setString(index++, currencyId);
+            index = bindExclusions(ps, index, exclusions);
+            ps.setString(index, accountId.toString());
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getInt(1) : -1;
             }
         }
     }
 
-    private static int countAccounts(Connection conn) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT COUNT(*) FROM accounts WHERE is_system=FALSE");
-             ResultSet rs = ps.executeQuery()) {
-            return rs.next() ? rs.getInt(1) : 0;
+    private static String exclusionClause(LeaderboardExclusions exclusions) {
+        if (exclusions.isEmpty()) {
+            return "";
+        }
+        StringBuilder clause = new StringBuilder();
+        if (!exclusions.accountIds().isEmpty()) {
+            clause.append(" AND a.id NOT IN (")
+                    .append(String.join(",", Collections.nCopies(exclusions.accountIds().size(), "?")))
+                    .append(")");
+        }
+        if (!exclusions.lowerCaseNames().isEmpty()) {
+            clause.append(" AND LOWER(a.name) NOT IN (")
+                    .append(String.join(",", Collections.nCopies(exclusions.lowerCaseNames().size(), "?")))
+                    .append(")");
+        }
+        return clause.toString();
+    }
+
+    private static int bindExclusions(PreparedStatement ps, int index,
+                                      LeaderboardExclusions exclusions) throws SQLException {
+        if (exclusions.isEmpty()) {
+            return index;
+        }
+        for (UUID accountId : exclusions.accountIds()) {
+            ps.setString(index++, accountId.toString());
+        }
+        for (String name : exclusions.lowerCaseNames()) {
+            ps.setString(index++, name);
+        }
+        return index;
+    }
+
+    private static int countAccounts(Connection conn, LeaderboardExclusions exclusions) throws SQLException {
+        String sql = "SELECT COUNT(*) FROM accounts a WHERE a.is_system=FALSE"
+                + exclusionClause(exclusions);
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            bindExclusions(ps, 1, exclusions);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
         }
     }
 

@@ -19,6 +19,8 @@ package dev.alexisbinh.openeco.storage;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.TransactionEntry;
 import dev.alexisbinh.openeco.model.TransactionType;
+import dev.alexisbinh.openeco.service.LeaderboardExclusions;
+import dev.alexisbinh.openeco.service.LeaderboardView;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -115,6 +117,38 @@ class JdbcAccountRepositoryIntegrationTest {
                     assertEquals(2, repository.loadLeaderboardRank("openeco", bobId));
                 }
                 assertEquals(-1, repository.loadLeaderboardRank("openeco", UUID.randomUUID()));
+            } finally {
+                repository.close();
+            }
+        }
+    }
+
+    @Test
+    void leaderboardExclusionsFilterPagesTotalsAndRanksOnLocalDialects() throws Exception {
+        for (DatabaseDialect dialect : List.of(DatabaseDialect.SQLITE, DatabaseDialect.H2)) {
+            String filename = "leaderboard-exclusions-" + dialect.name().toLowerCase()
+                    + (dialect == DatabaseDialect.SQLITE ? ".db" : "");
+            JdbcAccountRepository repository = new JdbcAccountRepository(
+                    dialect, tempDir.toString(), filename, "openeco");
+            try {
+                UUID aliceId = UUID.randomUUID();
+                UUID bobId = UUID.randomUUID();
+                UUID carolId = UUID.randomUUID();
+                repository.upsertBatch(List.of(
+                        new AccountRecord(aliceId, "Alice", new BigDecimal("30.00"), 1L, 1L),
+                        new AccountRecord(bobId, "Bob", new BigDecimal("20.00"), 1L, 1L),
+                        new AccountRecord(carolId, "Carol", new BigDecimal("10.00"), 1L, 1L)));
+
+                LeaderboardExclusions exclusions =
+                        LeaderboardExclusions.of(List.of("bob", carolId.toString()));
+                LeaderboardView page = repository.loadLeaderboardPage("openeco", 0, 10, exclusions);
+
+                assertEquals(1, page.totalEntries(), dialect.name());
+                assertEquals(List.of(aliceId), page.entries().stream()
+                        .map(entry -> entry.accountId()).toList(), dialect.name());
+                assertEquals(1, repository.loadLeaderboardRank("openeco", aliceId, exclusions), dialect.name());
+                assertEquals(-1, repository.loadLeaderboardRank("openeco", bobId, exclusions), dialect.name());
+                assertEquals(3, repository.loadLeaderboardPage("openeco", 0, 10).totalEntries(), dialect.name());
             } finally {
                 repository.close();
             }

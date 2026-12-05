@@ -236,6 +236,10 @@ Number of entries per `/baltop` page.
 Seconds between background refreshes of dirty leaderboard snapshots. Also affects PlaceholderAPI top placeholders.
 </ConfigProperty>
 
+<ConfigProperty name="excluded-accounts" value="[]" type="string list">
+Account names or UUIDs hidden from `/baltop`, the top placeholders, and the leaderboard API. Name matching ignores case. System accounts such as the treasury are always hidden. In eager mode a change applies on the next leaderboard refresh; in lazy mode it applies immediately.
+</ConfigProperty>
+
 </ConfigGroup>
 
 <ConfigGroup name="history">
