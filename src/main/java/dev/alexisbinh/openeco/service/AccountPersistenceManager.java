@@ -95,35 +95,30 @@ final class AccountPersistenceManager {
     }
 
     private void flushAccountLocked(UUID id) {
+        AccountRecord snap;
         synchronized (persistenceLock) {
             AccountRecord live = accountRegistry.getLiveRecord(id);
             if (live == null) return;
-            AccountRecord snap;
             synchronized (live) {
                 if (!live.isDirty()) return;
                 snap = live.snapshot();
                 live.clearDirty();
             }
+        }
 
-            if (!transactionHistoryService.waitForDrain()) {
-                log.warning("Skipping cross-server flush for " + id
-                        + " because pending transaction writes did not drain in time.");
-                AccountRecord current = accountRegistry.getLiveRecord(id);
-                if (current != null) {
-                    current.markDirty();
-                }
-                throw new OpenEcoApiException("Pending transaction writes did not drain in time");
-            }
+        if (!transactionHistoryService.waitForDrain()) {
+            log.warning("Skipping cross-server flush for " + id
+                    + " because pending transaction writes did not drain in time.");
+            markDirty(id);
+            throw new OpenEcoApiException("Pending transaction writes did not drain in time");
+        }
 
-            try {
-                repository.upsertBatch(List.of(snap));
-            } catch (SQLException e) {
-                AccountRecord current = accountRegistry.getLiveRecord(id);
-                if (current != null) {
-                    current.markDirty();
-                }
-                throw new OpenEcoApiException("Failed to flush account " + id, e);
-            }
+        try {
+            repository.upsertBatch(List.of(snap));
+            blockedAccounts.remove(id);
+        } catch (SQLException e) {
+            markDirty(id);
+            throw new OpenEcoApiException("Failed to flush account " + id, e);
         }
     }
 
@@ -180,8 +175,12 @@ final class AccountPersistenceManager {
 
     private void markDirty(List<AccountRecord> snapshots) {
         for (AccountRecord snapshot : snapshots) {
-            AccountRecord live = accountRegistry.getLiveRecord(snapshot.getId());
-            if (live != null) live.markDirty();
+            markDirty(snapshot.getId());
         }
+    }
+
+    private void markDirty(UUID id) {
+        AccountRecord live = accountRegistry.getLiveRecord(id);
+        if (live != null) live.markDirty();
     }
 }

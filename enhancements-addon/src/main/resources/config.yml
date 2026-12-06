@@ -41,7 +41,7 @@ interest:
 
   # Only credit interest to currently online players.
   # Recommended on large servers in lazy storage mode to skip database scans for offline accounts.
-  online-only: false
+  online-only: true
 
 # ── Pay Limit ────────────────────────────────────────────────────────────────
 pay-limit:

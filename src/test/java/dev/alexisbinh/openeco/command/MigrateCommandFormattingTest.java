@@ -34,6 +34,7 @@ import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -105,6 +106,33 @@ class MigrateCommandFormattingTest {
         verify(asyncScheduler).runNow(eq(plugin), captor.capture());
         captor.getValue().accept(mock(ScheduledTask.class));
         verify(bridge).scan(sender, "essentials");
+    }
+
+    @Test
+    void parsesAllRemoteDialectStorageRoutesAndExposesThemInTabComplete() {
+        for (String route : List.of(
+                "sqlitetomysql", "mysqltosqlite",
+                "sqlitetomariadb", "mariadbtosqlite",
+                "sqlitetopostgresql", "postgresqltosqlite")) {
+            assertTrue(MigrateCommand.parseStorageRoute(route) != null, "Expected route: " + route);
+        }
+        assertTrue(MigrateCommand.parseStorageRoute("sqlitetopostgres") != null);
+        assertTrue(MigrateCommand.parseStorageRoute("postgrestosqlite") != null);
+        assertTrue(MigrateCommand.parseStorageRoute("h2tomariadb") != null);
+        assertTrue(MigrateCommand.parseStorageRoute("postgresqltoh2") != null);
+
+        OpenEcoPlugin plugin = mock(OpenEcoPlugin.class);
+        MigrateCommand.MigrationBridge bridge = mock(MigrateCommand.MigrationBridge.class);
+        when(bridge.isAvailable()).thenReturn(false);
+        MigrateCommand subject = new MigrateCommand(plugin, mock(AccountService.class), null, bridge);
+        CommandSender sender = mock(CommandSender.class);
+        when(sender.hasPermission("openeco.command.storage")).thenReturn(true);
+
+        List<String> completions = subject.onTabComplete(sender, mock(Command.class), "openecomigrate", new String[]{""});
+        assertEquals(List.of(
+                "sqlitetomysql", "mysqltosqlite",
+                "sqlitetomariadb", "mariadbtosqlite",
+                "sqlitetopostgresql", "postgresqltosqlite"), completions);
     }
 
     private static String plain(Component component) {

@@ -105,7 +105,7 @@ Useful after direct database edits or when debugging a suspected stale balance.
 `reloadSettings()` runs on the main thread and:
 
 1. Reloads `config.yml` from disk (including legacy `currency.*` → `currencies.*` migration).
-2. Refreshes message templates.
-3. Restarts autosave and history prune schedulers.
+2. Refreshes message templates and UI dialog settings.
+3. Restarts autosave, leaderboard refresh, lazy cache maintenance, and history prune schedulers.
 
 Storage type, cross-server mode, the `commands` section, and account load strategy still require a full server restart.

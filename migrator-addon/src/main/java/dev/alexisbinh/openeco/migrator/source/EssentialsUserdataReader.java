@@ -114,10 +114,6 @@ public final class EssentialsUserdataReader implements EconomySourceReader {
     }
 
     private static String sanitizeName(String name) {
-        String trimmed = name.trim();
-        if (trimmed.length() > 16) {
-            return trimmed.substring(0, 16);
-        }
-        return trimmed;
+        return name.trim();
     }
 }

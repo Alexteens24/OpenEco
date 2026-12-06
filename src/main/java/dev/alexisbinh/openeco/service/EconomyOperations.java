@@ -171,58 +171,59 @@ final class EconomyOperations {
             if (lease == null) {
                 return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
             }
-            AccountRecord record = lease.record();
+            return eventDispatcher.runOnDispatchThread(() -> {
+                AccountRecord record = lease.record();
+                BalanceChangeEvent event;
+                BigDecimal previewBalance;
 
-            BalanceChangeEvent event;
-            BigDecimal previewBalance;
+                synchronized (record) {
+                    if (!accountRegistry.isLive(id, record)) {
+                        return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
+                    }
+                    BigDecimal before = record.getBalance(currency.id());
+                    if (record.isFrozen()) {
+                        return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
+                    }
 
-        synchronized (record) {
-            if (!accountRegistry.isLive(id, record)) {
-                return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
-            }
-            BigDecimal before = record.getBalance(currency.id());
-            if (record.isFrozen()) {
-                return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
-            }
+                    previewBalance = before;
+                    BigDecimal newBalance = before.add(scaled);
+                    if (exceedsBalanceLimit(newBalance, currency)) {
+                        return failure(FailureReason.BALANCE_LIMIT, scaled, before, "Balance limit reached");
+                    }
 
-            previewBalance = before;
-            BigDecimal newBalance = before.add(scaled);
-            if (exceedsBalanceLimit(newBalance, currency)) {
-                return failure(FailureReason.BALANCE_LIMIT, scaled, before, "Balance limit reached");
-            }
+                    event = new BalanceChangeEvent(id, before, newBalance, BalanceChangeEvent.Reason.GIVE, currency.id());
+                }
 
-            event = new BalanceChangeEvent(id, before, newBalance, BalanceChangeEvent.Reason.GIVE, currency.id());
-        }
+                eventDispatcher.dispatch(event);
+                if (event.isCancelled()) {
+                    return failure(FailureReason.CANCELLED, scaled, previewBalance, "Cancelled by plugin");
+                }
 
-        eventDispatcher.dispatch(event);
-        if (event.isCancelled()) {
-            return failure(FailureReason.CANCELLED, scaled, previewBalance, "Cancelled by plugin");
-        }
+                BalanceChangedEvent completedEvent;
+                synchronized (record) {
+                    if (!accountRegistry.isLive(id, record)) {
+                        return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
+                    }
 
-        BalanceChangedEvent completedEvent;
-        synchronized (record) {
-            if (!accountRegistry.isLive(id, record)) {
-                return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
-            }
+                    BigDecimal before = record.getBalance(currency.id());
+                    if (record.isFrozen()) {
+                        return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
+                    }
+                    BigDecimal newBalance = before.add(scaled);
+                    if (exceedsBalanceLimit(newBalance, currency)) {
+                        return failure(FailureReason.BALANCE_LIMIT, scaled, before, "Balance limit reached");
+                    }
 
-            BigDecimal before = record.getBalance(currency.id());
-            if (record.isFrozen()) {
-                return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
-            }
-            BigDecimal newBalance = before.add(scaled);
-            if (exceedsBalanceLimit(newBalance, currency)) {
-                return failure(FailureReason.BALANCE_LIMIT, scaled, before, "Balance limit reached");
-            }
-
-            record.setBalance(currency.id(), newBalance);
-            transactionLogger.accept(new TransactionEntry(
-                    TransactionType.GIVE, null, id, scaled, before, newBalance, System.currentTimeMillis(),
-                    source, null, currency.id()));
-            completedEvent = new BalanceChangedEvent(id, before, newBalance, BalanceChangeEvent.Reason.GIVE, currency.id());
-        }
-            eventDispatcher.dispatchNotification(completedEvent);
-            leaderboardDirtyMarker.accept(currency.id());
-            return success(scaled, completedEvent.getNewBalance());
+                    record.setBalance(currency.id(), newBalance);
+                    transactionLogger.accept(new TransactionEntry(
+                            TransactionType.GIVE, null, id, scaled, before, newBalance, System.currentTimeMillis(),
+                            source, null, currency.id()));
+                    completedEvent = new BalanceChangedEvent(id, before, newBalance, BalanceChangeEvent.Reason.GIVE, currency.id());
+                }
+                eventDispatcher.dispatchNotification(completedEvent);
+                leaderboardDirtyMarker.accept(currency.id());
+                return success(scaled, completedEvent.getNewBalance());
+            });
         }
     }
 
@@ -251,56 +252,57 @@ final class EconomyOperations {
             if (lease == null) {
                 return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
             }
-            AccountRecord record = lease.record();
+            return eventDispatcher.runOnDispatchThread(() -> {
+                AccountRecord record = lease.record();
+                BalanceChangeEvent event;
+                BigDecimal previewBalance;
 
-            BalanceChangeEvent event;
-            BigDecimal previewBalance;
+                synchronized (record) {
+                    if (!accountRegistry.isLive(id, record)) {
+                        return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
+                    }
+                    BigDecimal before = record.getBalance(currency.id());
+                    if (record.isFrozen()) {
+                        return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
+                    }
+                    previewBalance = before;
+                    if (before.compareTo(scaled) < 0) {
+                        return failure(FailureReason.INSUFFICIENT_FUNDS, scaled, before, "Insufficient funds");
+                    }
 
-        synchronized (record) {
-            if (!accountRegistry.isLive(id, record)) {
-                return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
-            }
-            BigDecimal before = record.getBalance(currency.id());
-            if (record.isFrozen()) {
-                return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
-            }
-            previewBalance = before;
-            if (before.compareTo(scaled) < 0) {
-                return failure(FailureReason.INSUFFICIENT_FUNDS, scaled, before, "Insufficient funds");
-            }
+                    BigDecimal newBalance = before.subtract(scaled);
+                    event = new BalanceChangeEvent(id, before, newBalance, BalanceChangeEvent.Reason.TAKE, currency.id());
+                }
 
-            BigDecimal newBalance = before.subtract(scaled);
-            event = new BalanceChangeEvent(id, before, newBalance, BalanceChangeEvent.Reason.TAKE, currency.id());
-        }
+                eventDispatcher.dispatch(event);
+                if (event.isCancelled()) {
+                    return failure(FailureReason.CANCELLED, scaled, previewBalance, "Cancelled by plugin");
+                }
 
-        eventDispatcher.dispatch(event);
-        if (event.isCancelled()) {
-            return failure(FailureReason.CANCELLED, scaled, previewBalance, "Cancelled by plugin");
-        }
+                BalanceChangedEvent completedEvent;
+                synchronized (record) {
+                    if (!accountRegistry.isLive(id, record)) {
+                        return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
+                    }
+                    BigDecimal before = record.getBalance(currency.id());
+                    if (record.isFrozen()) {
+                        return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
+                    }
+                    if (before.compareTo(scaled) < 0) {
+                        return failure(FailureReason.INSUFFICIENT_FUNDS, scaled, before, "Insufficient funds");
+                    }
 
-        BalanceChangedEvent completedEvent;
-        synchronized (record) {
-            if (!accountRegistry.isLive(id, record)) {
-                return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
-            }
-            BigDecimal before = record.getBalance(currency.id());
-            if (record.isFrozen()) {
-                return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
-            }
-            if (before.compareTo(scaled) < 0) {
-                return failure(FailureReason.INSUFFICIENT_FUNDS, scaled, before, "Insufficient funds");
-            }
+                    BigDecimal newBalance = before.subtract(scaled);
 
-            BigDecimal newBalance = before.subtract(scaled);
-
-            record.setBalance(currency.id(), newBalance);
-            transactionLogger.accept(new TransactionEntry(
-                    TransactionType.TAKE, null, id, scaled, before, newBalance, System.currentTimeMillis(), source, null, currency.id()));
-            completedEvent = new BalanceChangedEvent(id, before, newBalance, BalanceChangeEvent.Reason.TAKE, currency.id());
-        }
-            eventDispatcher.dispatchNotification(completedEvent);
-            leaderboardDirtyMarker.accept(currency.id());
-            return success(scaled, completedEvent.getNewBalance());
+                    record.setBalance(currency.id(), newBalance);
+                    transactionLogger.accept(new TransactionEntry(
+                            TransactionType.TAKE, null, id, scaled, before, newBalance, System.currentTimeMillis(), source, null, currency.id()));
+                    completedEvent = new BalanceChangedEvent(id, before, newBalance, BalanceChangeEvent.Reason.TAKE, currency.id());
+                }
+                eventDispatcher.dispatchNotification(completedEvent);
+                leaderboardDirtyMarker.accept(currency.id());
+                return success(scaled, completedEvent.getNewBalance());
+            });
         }
     }
 
@@ -333,55 +335,56 @@ final class EconomyOperations {
             if (lease == null) {
                 return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
             }
-            AccountRecord record = lease.record();
+            return eventDispatcher.runOnDispatchThread(() -> {
+                AccountRecord record = lease.record();
+                BalanceChangeEvent event;
+                BigDecimal previewBalance;
 
-            BalanceChangeEvent event;
-            BigDecimal previewBalance;
+                synchronized (record) {
+                    if (!accountRegistry.isLive(id, record)) {
+                        return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
+                    }
 
-        synchronized (record) {
-            if (!accountRegistry.isLive(id, record)) {
-                return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
-            }
+                    BigDecimal before = record.getBalance(currency.id());
+                    previewBalance = before;
+                    if (record.isFrozen()) {
+                        return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
+                    }
+                    if (exceedsBalanceLimit(scaled, currency)) {
+                        return failure(FailureReason.BALANCE_LIMIT, scaled, before, "Balance limit reached");
+                    }
 
-            BigDecimal before = record.getBalance(currency.id());
-            previewBalance = before;
-            if (record.isFrozen()) {
-                return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
-            }
-            if (exceedsBalanceLimit(scaled, currency)) {
-                return failure(FailureReason.BALANCE_LIMIT, scaled, before, "Balance limit reached");
-            }
+                    event = new BalanceChangeEvent(id, before, scaled, BalanceChangeEvent.Reason.SET, currency.id());
+                }
 
-            event = new BalanceChangeEvent(id, before, scaled, BalanceChangeEvent.Reason.SET, currency.id());
-        }
+                eventDispatcher.dispatch(event);
+                if (event.isCancelled()) {
+                    return failure(FailureReason.CANCELLED, scaled, previewBalance, "Cancelled by plugin");
+                }
 
-        eventDispatcher.dispatch(event);
-        if (event.isCancelled()) {
-            return failure(FailureReason.CANCELLED, scaled, previewBalance, "Cancelled by plugin");
-        }
+                BalanceChangedEvent completedEvent;
+                synchronized (record) {
+                    if (!accountRegistry.isLive(id, record)) {
+                        return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
+                    }
 
-        BalanceChangedEvent completedEvent;
-        synchronized (record) {
-            if (!accountRegistry.isLive(id, record)) {
-                return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
-            }
+                    BigDecimal before = record.getBalance(currency.id());
+                    if (record.isFrozen()) {
+                        return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
+                    }
+                    if (exceedsBalanceLimit(scaled, currency)) {
+                        return failure(FailureReason.BALANCE_LIMIT, scaled, before, "Balance limit reached");
+                    }
 
-            BigDecimal before = record.getBalance(currency.id());
-            if (record.isFrozen()) {
-                return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
-            }
-            if (exceedsBalanceLimit(scaled, currency)) {
-                return failure(FailureReason.BALANCE_LIMIT, scaled, before, "Balance limit reached");
-            }
-
-            record.setBalance(currency.id(), scaled);
-            transactionLogger.accept(new TransactionEntry(
-                    TransactionType.SET, null, id, scaled, before, scaled, System.currentTimeMillis(), source, null, currency.id()));
-            completedEvent = new BalanceChangedEvent(id, before, scaled, BalanceChangeEvent.Reason.SET, currency.id());
-        }
-            eventDispatcher.dispatchNotification(completedEvent);
-            leaderboardDirtyMarker.accept(currency.id());
-            return success(scaled, completedEvent.getNewBalance());
+                    record.setBalance(currency.id(), scaled);
+                    transactionLogger.accept(new TransactionEntry(
+                            TransactionType.SET, null, id, scaled, before, scaled, System.currentTimeMillis(), source, null, currency.id()));
+                    completedEvent = new BalanceChangedEvent(id, before, scaled, BalanceChangeEvent.Reason.SET, currency.id());
+                }
+                eventDispatcher.dispatchNotification(completedEvent);
+                leaderboardDirtyMarker.accept(currency.id());
+                return success(scaled, completedEvent.getNewBalance());
+            });
         }
     }
 
@@ -404,49 +407,50 @@ final class EconomyOperations {
             if (lease == null) {
                 return failure(FailureReason.ACCOUNT_NOT_FOUND, BigDecimal.ZERO, BigDecimal.ZERO, "Account not found");
             }
-            AccountRecord record = lease.record();
+            return eventDispatcher.runOnDispatchThread(() -> {
+                AccountRecord record = lease.record();
+                BigDecimal startingBalance = currency.startingBalance();
+                BalanceChangeEvent event;
+                BigDecimal previewBalance;
 
-            BigDecimal startingBalance = currency.startingBalance();
-            BalanceChangeEvent event;
-            BigDecimal previewBalance;
+                synchronized (record) {
+                    if (!accountRegistry.isLive(id, record)) {
+                        return failure(FailureReason.ACCOUNT_NOT_FOUND, BigDecimal.ZERO, BigDecimal.ZERO, "Account not found");
+                    }
 
-        synchronized (record) {
-            if (!accountRegistry.isLive(id, record)) {
-                return failure(FailureReason.ACCOUNT_NOT_FOUND, BigDecimal.ZERO, BigDecimal.ZERO, "Account not found");
-            }
+                    BigDecimal before = record.getBalance(currency.id());
+                    previewBalance = before;
+                    if (record.isFrozen()) {
+                        return failure(FailureReason.FROZEN, BigDecimal.ZERO, before, "Account is frozen");
+                    }
+                    event = new BalanceChangeEvent(id, before, startingBalance, BalanceChangeEvent.Reason.RESET, currency.id());
+                }
 
-            BigDecimal before = record.getBalance(currency.id());
-            previewBalance = before;
-            if (record.isFrozen()) {
-                return failure(FailureReason.FROZEN, BigDecimal.ZERO, before, "Account is frozen");
-            }
-            event = new BalanceChangeEvent(id, before, startingBalance, BalanceChangeEvent.Reason.RESET, currency.id());
-        }
+                eventDispatcher.dispatch(event);
+                if (event.isCancelled()) {
+                    return failure(FailureReason.CANCELLED, BigDecimal.ZERO, previewBalance, "Cancelled by plugin");
+                }
 
-        eventDispatcher.dispatch(event);
-        if (event.isCancelled()) {
-            return failure(FailureReason.CANCELLED, BigDecimal.ZERO, previewBalance, "Cancelled by plugin");
-        }
+                BalanceChangedEvent completedEvent;
+                synchronized (record) {
+                    if (!accountRegistry.isLive(id, record)) {
+                        return failure(FailureReason.ACCOUNT_NOT_FOUND, BigDecimal.ZERO, BigDecimal.ZERO, "Account not found");
+                    }
 
-        BalanceChangedEvent completedEvent;
-        synchronized (record) {
-            if (!accountRegistry.isLive(id, record)) {
-                return failure(FailureReason.ACCOUNT_NOT_FOUND, BigDecimal.ZERO, BigDecimal.ZERO, "Account not found");
-            }
-
-            BigDecimal before = record.getBalance(currency.id());
-            if (record.isFrozen()) {
-                return failure(FailureReason.FROZEN, BigDecimal.ZERO, before, "Account is frozen");
-            }
-            record.setBalance(currency.id(), startingBalance);
-            transactionLogger.accept(new TransactionEntry(
-                    TransactionType.RESET, null, id, startingBalance, before, startingBalance,
-                    System.currentTimeMillis(), source, null, currency.id()));
-            completedEvent = new BalanceChangedEvent(id, before, startingBalance, BalanceChangeEvent.Reason.RESET, currency.id());
-        }
-            eventDispatcher.dispatchNotification(completedEvent);
-            leaderboardDirtyMarker.accept(currency.id());
-            return success(startingBalance, completedEvent.getNewBalance());
+                    BigDecimal before = record.getBalance(currency.id());
+                    if (record.isFrozen()) {
+                        return failure(FailureReason.FROZEN, BigDecimal.ZERO, before, "Account is frozen");
+                    }
+                    record.setBalance(currency.id(), startingBalance);
+                    transactionLogger.accept(new TransactionEntry(
+                            TransactionType.RESET, null, id, startingBalance, before, startingBalance,
+                            System.currentTimeMillis(), source, null, currency.id()));
+                    completedEvent = new BalanceChangedEvent(id, before, startingBalance, BalanceChangeEvent.Reason.RESET, currency.id());
+                }
+                eventDispatcher.dispatchNotification(completedEvent);
+                leaderboardDirtyMarker.accept(currency.id());
+                return success(startingBalance, completedEvent.getNewBalance());
+            });
         }
     }
 
@@ -667,85 +671,83 @@ final class EconomyOperations {
             if (accounts == null) {
                 return DirectTransferResult.failure(DirectTransferResult.Status.ACCOUNT_NOT_FOUND, scaled, "Account not found");
             }
-            AccountRecord fromRecord = accounts.from();
-            AccountRecord toRecord = accounts.to();
-            if (fromRecord.isFrozen() || toRecord.isFrozen()) {
-                return DirectTransferResult.failure(DirectTransferResult.Status.FROZEN, scaled, "Account is frozen");
-            }
+            return eventDispatcher.runOnDispatchThread(() -> {
+                AccountRecord fromRecord = accounts.from();
+                AccountRecord toRecord = accounts.to();
+                boolean fromFirst = fromId.compareTo(toId) < 0;
+                AccountRecord first = fromFirst ? fromRecord : toRecord;
+                AccountRecord second = fromFirst ? toRecord : fromRecord;
+                BalanceChangedEvent fromChangedEvent;
+                BalanceChangedEvent toChangedEvent;
 
-        boolean fromFirst = fromId.compareTo(toId) < 0;
-        AccountRecord first = fromFirst ? fromRecord : toRecord;
-        AccountRecord second = fromFirst ? toRecord : fromRecord;
-        BalanceChangedEvent fromChangedEvent;
-        BalanceChangedEvent toChangedEvent;
+                synchronized (first) {
+                    synchronized (second) {
+                        if (!accountRegistry.isLive(fromId, fromRecord) || !accountRegistry.isLive(toId, toRecord)) {
+                            return DirectTransferResult.failure(DirectTransferResult.Status.ACCOUNT_NOT_FOUND, scaled, "Account not found");
+                        }
+                        if (fromRecord.isFrozen() || toRecord.isFrozen()) {
+                            return DirectTransferResult.failure(DirectTransferResult.Status.FROZEN, scaled, "Account is frozen");
+                        }
 
-        synchronized (first) {
-            synchronized (second) {
-                if (!accountRegistry.isLive(fromId, fromRecord) || !accountRegistry.isLive(toId, toRecord)) {
-                    return DirectTransferResult.failure(DirectTransferResult.Status.ACCOUNT_NOT_FOUND, scaled, "Account not found");
-                }
-                if (fromRecord.isFrozen() || toRecord.isFrozen()) {
-                    return DirectTransferResult.failure(DirectTransferResult.Status.FROZEN, scaled, "Account is frozen");
-                }
+                        BigDecimal fromBefore = fromRecord.getBalance(currency.id());
+                        if (fromBefore.compareTo(scaled) < 0) {
+                            return DirectTransferResult.failure(DirectTransferResult.Status.INSUFFICIENT_FUNDS, scaled, "Insufficient funds");
+                        }
 
-                BigDecimal fromBefore = fromRecord.getBalance(currency.id());
-                if (fromBefore.compareTo(scaled) < 0) {
-                    return DirectTransferResult.failure(DirectTransferResult.Status.INSUFFICIENT_FUNDS, scaled, "Insufficient funds");
-                }
+                        BigDecimal toBefore = toRecord.getBalance(currency.id());
+                        BigDecimal toAfter = toBefore.add(scaled);
+                        if (exceedsBalanceLimit(toAfter, currency)) {
+                            return DirectTransferResult.failure(DirectTransferResult.Status.BALANCE_LIMIT, scaled, "Balance limit reached");
+                        }
 
-                BigDecimal toBefore = toRecord.getBalance(currency.id());
-                BigDecimal toAfter = toBefore.add(scaled);
-                if (exceedsBalanceLimit(toAfter, currency)) {
-                    return DirectTransferResult.failure(DirectTransferResult.Status.BALANCE_LIMIT, scaled, "Balance limit reached");
-                }
+                        // Vault/API transfers must respect the same cancellable veto as the commands.
+                        // Without these pre-events, any plugin moving money through the API bypassed
+                        // listeners such as the perm-cap enhancement.
+                        BalanceChangeEvent fromEvent = new BalanceChangeEvent(fromId, fromBefore, fromBefore.subtract(scaled),
+                                BalanceChangeEvent.Reason.PAY_SENT, currency.id());
+                        BalanceChangeEvent toEvent = new BalanceChangeEvent(toId, toBefore, toAfter,
+                                BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id());
+                        eventDispatcher.dispatch(fromEvent);
+                        eventDispatcher.dispatch(toEvent);
+                        if (fromEvent.isCancelled() || toEvent.isCancelled()) {
+                            return DirectTransferResult.failure(DirectTransferResult.Status.CANCELLED, scaled, "Cancelled by plugin");
+                        }
 
-                // Vault/API transfers must respect the same cancellable veto as the commands.
-                // Without these pre-events, any plugin moving money through the API bypassed
-                // listeners such as the perm-cap enhancement.
-                BalanceChangeEvent fromEvent = new BalanceChangeEvent(fromId, fromBefore, fromBefore.subtract(scaled),
-                        BalanceChangeEvent.Reason.PAY_SENT, currency.id());
-                BalanceChangeEvent toEvent = new BalanceChangeEvent(toId, toBefore, toAfter,
-                        BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id());
-                eventDispatcher.dispatch(fromEvent);
-                eventDispatcher.dispatch(toEvent);
-                if (fromEvent.isCancelled() || toEvent.isCancelled()) {
-                    return DirectTransferResult.failure(DirectTransferResult.Status.CANCELLED, scaled, "Cancelled by plugin");
-                }
+                        // Re-checked after the events: a listener may freeze an account or change
+                        // balances while it runs, and both must still be honoured.
+                        if (fromRecord.isFrozen() || toRecord.isFrozen()) {
+                            return DirectTransferResult.failure(DirectTransferResult.Status.FROZEN, scaled, "Account is frozen");
+                        }
+                        fromBefore = fromRecord.getBalance(currency.id());
+                        if (fromBefore.compareTo(scaled) < 0) {
+                            return DirectTransferResult.failure(DirectTransferResult.Status.INSUFFICIENT_FUNDS, scaled, "Insufficient funds");
+                        }
+                        BigDecimal fromAfter = fromBefore.subtract(scaled);
+                        toBefore = toRecord.getBalance(currency.id());
+                        toAfter = toBefore.add(scaled);
+                        if (exceedsBalanceLimit(toAfter, currency)) {
+                            return DirectTransferResult.failure(DirectTransferResult.Status.BALANCE_LIMIT, scaled, "Balance limit reached");
+                        }
 
-                // Re-checked after the events: a listener may freeze an account or change
-                // balances while it runs, and both must still be honoured.
-                if (fromRecord.isFrozen() || toRecord.isFrozen()) {
-                    return DirectTransferResult.failure(DirectTransferResult.Status.FROZEN, scaled, "Account is frozen");
-                }
-                fromBefore = fromRecord.getBalance(currency.id());
-                if (fromBefore.compareTo(scaled) < 0) {
-                    return DirectTransferResult.failure(DirectTransferResult.Status.INSUFFICIENT_FUNDS, scaled, "Insufficient funds");
-                }
-                BigDecimal fromAfter = fromBefore.subtract(scaled);
-                toBefore = toRecord.getBalance(currency.id());
-                toAfter = toBefore.add(scaled);
-                if (exceedsBalanceLimit(toAfter, currency)) {
-                    return DirectTransferResult.failure(DirectTransferResult.Status.BALANCE_LIMIT, scaled, "Balance limit reached");
-                }
+                        fromRecord.setBalance(currency.id(), fromAfter);
+                        toRecord.setBalance(currency.id(), toAfter);
 
-                fromRecord.setBalance(currency.id(), fromAfter);
-                toRecord.setBalance(currency.id(), toAfter);
-
-                long now = System.currentTimeMillis();
-                transactionLogger.accept(new TransactionEntry(
-                        TransactionType.PAY_SENT, toId, fromId, scaled, fromBefore, fromAfter, now, null, null, currency.id()));
-                transactionLogger.accept(new TransactionEntry(
-                        TransactionType.PAY_RECEIVED, fromId, toId, scaled, toBefore, toAfter, now, null, null, currency.id()));
-                fromChangedEvent = new BalanceChangedEvent(
-                        fromId, fromBefore, fromAfter, BalanceChangeEvent.Reason.PAY_SENT, currency.id());
-                toChangedEvent = new BalanceChangedEvent(
-                        toId, toBefore, toAfter, BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id());
-            }
-        }
-            eventDispatcher.dispatchNotification(fromChangedEvent);
-            eventDispatcher.dispatchNotification(toChangedEvent);
-            leaderboardDirtyMarker.accept(currency.id());
-            return DirectTransferResult.success(scaled, fromChangedEvent.getNewBalance(), toChangedEvent.getNewBalance());
+                        long now = System.currentTimeMillis();
+                        transactionLogger.accept(new TransactionEntry(
+                                TransactionType.PAY_SENT, toId, fromId, scaled, fromBefore, fromAfter, now, null, null, currency.id()));
+                        transactionLogger.accept(new TransactionEntry(
+                                TransactionType.PAY_RECEIVED, fromId, toId, scaled, toBefore, toAfter, now, null, null, currency.id()));
+                        fromChangedEvent = new BalanceChangedEvent(
+                                fromId, fromBefore, fromAfter, BalanceChangeEvent.Reason.PAY_SENT, currency.id());
+                        toChangedEvent = new BalanceChangedEvent(
+                                toId, toBefore, toAfter, BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id());
+                    }
+                }
+                eventDispatcher.dispatchNotification(fromChangedEvent);
+                eventDispatcher.dispatchNotification(toChangedEvent);
+                leaderboardDirtyMarker.accept(currency.id());
+                return DirectTransferResult.success(scaled, fromChangedEvent.getNewBalance(), toChangedEvent.getNewBalance());
+            });
         }
     }
 
@@ -792,18 +794,15 @@ final class EconomyOperations {
                 && !fromId.equals(AccountService.TREASURY_ACCOUNT_ID)
                 && !toId.equals(AccountService.TREASURY_ACCOUNT_ID);
 
-        AccountLease treasuryLease = routeTax ? requireLease(AccountService.TREASURY_ACCOUNT_ID) : null;
-        try {
-            try (LeasedAccounts accounts = requireAccounts(fromId, toId)) {
-                if (accounts == null) {
-                    return PayResult.accountNotFound();
-                }
+        try (AccountLease treasuryLease = routeTax ? requireLease(AccountService.TREASURY_ACCOUNT_ID) : null;
+             LeasedAccounts accounts = requireAccounts(fromId, toId)) {
+            if (accounts == null) {
+                return PayResult.accountNotFound();
+            }
+            return eventDispatcher.runOnDispatchThread(() -> {
                 AccountRecord fromRecord = accounts.from();
                 AccountRecord toRecord = accounts.to();
                 AccountRecord treasuryRecord = treasuryLease != null ? treasuryLease.record() : null;
-                if (fromRecord.isFrozen() || toRecord.isFrozen()) {
-                    return PayResult.frozen();
-                }
 
                 List<AccountRecord> locks = new ArrayList<>(3);
                 locks.add(fromRecord);
@@ -915,9 +914,9 @@ final class EconomyOperations {
                 PayCompletedEvent event = completedEvent[0];
                 eventDispatcher.dispatchNotification(event);
                 eventDispatcher.dispatchNotification(new BalanceChangedEvent(fromId, event.getFromBalanceBefore(),
-                            event.getFromBalanceAfter(), BalanceChangeEvent.Reason.PAY_SENT, currency.id()));
+                        event.getFromBalanceAfter(), BalanceChangeEvent.Reason.PAY_SENT, currency.id()));
                 eventDispatcher.dispatchNotification(new BalanceChangedEvent(toId, event.getToBalanceBefore(),
-                            event.getToBalanceAfter(), BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id()));
+                        event.getToBalanceAfter(), BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id()));
                 if (treasuryChange[0] != null) {
                     eventDispatcher.dispatchNotification(new BalanceChangedEvent(
                             AccountService.TREASURY_ACCOUNT_ID, treasuryChange[0], treasuryChange[1],
@@ -925,11 +924,7 @@ final class EconomyOperations {
                 }
                 leaderboardDirtyMarker.accept(currency.id());
                 return result;
-            }
-        } finally {
-            if (treasuryLease != null) {
-                treasuryLease.close();
-            }
+            });
         }
     }
 
@@ -1072,90 +1067,96 @@ final class EconomyOperations {
             if (lease == null) {
                 return ExchangeResult.failed(ExchangeResult.Status.ACCOUNT_NOT_FOUND, debited, credited);
             }
-            AccountRecord record = lease.record();
+            return eventDispatcher.runOnDispatchThread(() -> {
+                AccountRecord record = lease.record();
 
-            // Both pre-events are dispatched before anything is written, so a listener that
-            // vetoes either leg leaves the account untouched.
-            BigDecimal fromBefore;
-            BigDecimal toBefore;
-            synchronized (record) {
-                if (!accountRegistry.isLive(id, record)) {
-                    return ExchangeResult.failed(ExchangeResult.Status.ACCOUNT_NOT_FOUND, debited, credited);
-                }
-                if (record.isFrozen()) {
-                    return ExchangeResult.failed(ExchangeResult.Status.FROZEN, debited, credited);
-                }
-                fromBefore = record.getBalance(from.id());
-                toBefore = record.getBalance(to.id());
-            }
-
-            BalanceChangeEvent debitEvent = new BalanceChangeEvent(
-                    id, fromBefore, fromBefore.subtract(debited), BalanceChangeEvent.Reason.EXCHANGE_OUT, from.id());
-            eventDispatcher.dispatch(debitEvent);
-            if (debitEvent.isCancelled()) {
-                return ExchangeResult.failed(ExchangeResult.Status.CANCELLED, debited, credited);
-            }
-
-            BalanceChangeEvent creditEvent = new BalanceChangeEvent(
-                    id, toBefore, toBefore.add(credited), BalanceChangeEvent.Reason.EXCHANGE_IN, to.id());
-            eventDispatcher.dispatch(creditEvent);
-            if (creditEvent.isCancelled()) {
-                return ExchangeResult.failed(ExchangeResult.Status.CANCELLED, debited, credited);
-            }
-
-            synchronized (record) {
-                if (!accountRegistry.isLive(id, record)) {
-                    return ExchangeResult.failed(ExchangeResult.Status.ACCOUNT_NOT_FOUND, debited, credited);
-                }
-                if (record.isFrozen()) {
-                    return ExchangeResult.failed(ExchangeResult.Status.FROZEN, debited, credited);
+                // Both pre-events are dispatched before anything is written, so a listener that
+                // vetoes either leg leaves the account untouched.
+                BigDecimal fromBefore;
+                BigDecimal toBefore;
+                synchronized (record) {
+                    if (!accountRegistry.isLive(id, record)) {
+                        return ExchangeResult.failed(ExchangeResult.Status.ACCOUNT_NOT_FOUND, debited, credited);
+                    }
+                    if (record.isFrozen()) {
+                        return ExchangeResult.failed(ExchangeResult.Status.FROZEN, debited, credited);
+                    }
+                    fromBefore = record.getBalance(from.id());
+                    toBefore = record.getBalance(to.id());
+                    if (fromBefore.compareTo(debited) < 0) {
+                        return ExchangeResult.failed(ExchangeResult.Status.INSUFFICIENT_FUNDS, debited, credited);
+                    }
+                    if (exceedsBalanceLimit(toBefore.add(credited), to)) {
+                        return ExchangeResult.failed(ExchangeResult.Status.BALANCE_LIMIT, debited, credited);
+                    }
                 }
 
-                // Re-read under the lock: a listener may have changed the balance while we were
-                // dispatching the pre-events.
-                fromBefore = record.getBalance(from.id());
-                toBefore = record.getBalance(to.id());
-                if (fromBefore.compareTo(debited) < 0) {
-                    return ExchangeResult.failed(ExchangeResult.Status.INSUFFICIENT_FUNDS, debited, credited);
-                }
-                BigDecimal toAfter = toBefore.add(credited);
-                if (exceedsBalanceLimit(toAfter, to)) {
-                    return ExchangeResult.failed(ExchangeResult.Status.BALANCE_LIMIT, debited, credited);
+                BalanceChangeEvent debitEvent = new BalanceChangeEvent(
+                        id, fromBefore, fromBefore.subtract(debited), BalanceChangeEvent.Reason.EXCHANGE_OUT, from.id());
+                eventDispatcher.dispatch(debitEvent);
+                if (debitEvent.isCancelled()) {
+                    return ExchangeResult.failed(ExchangeResult.Status.CANCELLED, debited, credited);
                 }
 
-                BigDecimal fromAfter = fromBefore.subtract(debited);
-                record.setBalance(from.id(), fromAfter);
-                record.setBalance(to.id(), toAfter);
+                BalanceChangeEvent creditEvent = new BalanceChangeEvent(
+                        id, toBefore, toBefore.add(credited), BalanceChangeEvent.Reason.EXCHANGE_IN, to.id());
+                eventDispatcher.dispatch(creditEvent);
+                if (creditEvent.isCancelled()) {
+                    return ExchangeResult.failed(ExchangeResult.Status.CANCELLED, debited, credited);
+                }
 
-                long now = System.currentTimeMillis();
-                transactionLogger.accept(new TransactionEntry(
-                        TransactionType.EXCHANGE_OUT, null, id, debited, fromBefore, fromAfter, now,
-                        null, "to " + to.id(), from.id()));
-                transactionLogger.accept(new TransactionEntry(
-                        TransactionType.EXCHANGE_IN, null, id, credited, toBefore, toAfter, now,
-                        null, "from " + from.id(), to.id()));
-            }
+                BigDecimal fromFinal;
+                BigDecimal toFinal;
+                BalanceChangedEvent fromChanged;
+                BalanceChangedEvent toChanged;
+                synchronized (record) {
+                    if (!accountRegistry.isLive(id, record)) {
+                        return ExchangeResult.failed(ExchangeResult.Status.ACCOUNT_NOT_FOUND, debited, credited);
+                    }
+                    if (record.isFrozen()) {
+                        return ExchangeResult.failed(ExchangeResult.Status.FROZEN, debited, credited);
+                    }
 
-            leaderboardDirtyMarker.accept(from.id());
-            leaderboardDirtyMarker.accept(to.id());
+                    // Re-read under the lock: a listener may have changed the balance while we were
+                    // dispatching the pre-events.
+                    fromBefore = record.getBalance(from.id());
+                    toBefore = record.getBalance(to.id());
+                    if (fromBefore.compareTo(debited) < 0) {
+                        return ExchangeResult.failed(ExchangeResult.Status.INSUFFICIENT_FUNDS, debited, credited);
+                    }
+                    BigDecimal toAfter = toBefore.add(credited);
+                    if (exceedsBalanceLimit(toAfter, to)) {
+                        return ExchangeResult.failed(ExchangeResult.Status.BALANCE_LIMIT, debited, credited);
+                    }
 
-            BalanceChangedEvent fromChanged;
-            BalanceChangedEvent toChanged;
-            BigDecimal fromFinal;
-            BigDecimal toFinal;
-            synchronized (record) {
-                fromFinal = record.getBalance(from.id());
-                toFinal = record.getBalance(to.id());
-                fromChanged = new BalanceChangedEvent(
-                        id, fromBefore, fromFinal, BalanceChangeEvent.Reason.EXCHANGE_OUT, from.id());
-                toChanged = new BalanceChangedEvent(
-                        id, toBefore, toFinal, BalanceChangeEvent.Reason.EXCHANGE_IN, to.id());
-            }
-            // Dispatched outside the record monitor: an off-main dispatch blocks for the
-            // primary thread, which may itself be waiting for this monitor.
-            eventDispatcher.dispatchNotification(fromChanged);
-            eventDispatcher.dispatchNotification(toChanged);
-            return ExchangeResult.success(debited, credited, fromFinal, toFinal);
+                    BigDecimal fromAfter = fromBefore.subtract(debited);
+                    record.setBalance(from.id(), fromAfter);
+                    record.setBalance(to.id(), toAfter);
+
+                    long now = System.currentTimeMillis();
+                    transactionLogger.accept(new TransactionEntry(
+                            TransactionType.EXCHANGE_OUT, null, id, debited, fromBefore, fromAfter, now,
+                            null, "to " + to.id(), from.id()));
+                    transactionLogger.accept(new TransactionEntry(
+                            TransactionType.EXCHANGE_IN, null, id, credited, toBefore, toAfter, now,
+                            null, "from " + from.id(), to.id()));
+
+                    fromFinal = fromAfter;
+                    toFinal = toAfter;
+                    fromChanged = new BalanceChangedEvent(
+                            id, fromBefore, fromFinal, BalanceChangeEvent.Reason.EXCHANGE_OUT, from.id());
+                    toChanged = new BalanceChangedEvent(
+                            id, toBefore, toFinal, BalanceChangeEvent.Reason.EXCHANGE_IN, to.id());
+                }
+
+                leaderboardDirtyMarker.accept(from.id());
+                leaderboardDirtyMarker.accept(to.id());
+                // Dispatched outside the record monitor: an off-main dispatch blocks for the
+                // primary thread, which may itself be waiting for this monitor.
+                eventDispatcher.dispatchNotification(fromChanged);
+                eventDispatcher.dispatchNotification(toChanged);
+                return ExchangeResult.success(debited, credited, fromFinal, toFinal);
+            });
         }
     }
 }

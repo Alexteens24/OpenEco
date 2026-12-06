@@ -25,7 +25,6 @@ import dev.alexisbinh.openeco.migrator.model.MigrationSource;
 import dev.alexisbinh.openeco.migrator.source.EconomySourceReader;
 import dev.alexisbinh.openeco.migrator.source.MigrationContext;
 import dev.alexisbinh.openeco.migrator.source.MigrationReaders;
-import dev.alexisbinh.openeco.service.AmountBounds;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -116,7 +115,7 @@ public final class MigrationEngine {
         }
 
         try {
-            if (!AmountBounds.fitsColumn(foreign.balance())) {
+            if (!api.isPersistableAmount(foreign.balance())) {
                 report.incrementFailed();
                 report.addError(foreign.name() + ": balance " + foreign.balance()
                         + " does not fit the balance column and could not be stored");
@@ -128,31 +127,35 @@ public final class MigrationEngine {
             return;
         }
 
-        if (api.hasAccount(foreign.id()) && !overwrite) {
-            report.incrementSkipped();
+        if (api.hasAccount(foreign.id())) {
+            if (overwrite) {
+                report.incrementUpdated();
+            } else {
+                report.incrementSkipped();
+            }
         } else {
             report.incrementCreated();
         }
     }
 
     /**
-     * Trims a foreign name to what OpenEco can store.
+     * Trims a foreign name to what OpenEco can store ({@value #MAX_NAME_LENGTH} UTF-16 code units).
      *
-     * <p>Truncation happens on code points, not chars, so a name ending in an emoji cannot be
-     * cut in half and produce an unpaired surrogate that renders as a replacement character.
-     * Four readers in this addon did their own {@code substring(0, 16)}, which is what made a
-     * long foreign name reach the API at all.
+     * <p>Never cuts inside a surrogate pair, so a name ending in a multi-byte emoji cannot be split
+     * into an unpaired surrogate while still fitting within the storage limit.
      */
     private static String clampName(String name) {
         if (name == null || name.isEmpty()) {
             return "Unknown";
         }
-        int codePoints = name.codePointCount(0, name.length());
-        if (codePoints <= MAX_NAME_LENGTH) {
+        if (name.length() <= MAX_NAME_LENGTH) {
             return name;
         }
-        int endIndex = name.offsetByCodePoints(0, MAX_NAME_LENGTH);
-        return name.substring(0, endIndex);
+        int endIndex = MAX_NAME_LENGTH;
+        if (Character.isHighSurrogate(name.charAt(endIndex - 1))) {
+            endIndex--;
+        }
+        return endIndex == 0 ? "Unknown" : name.substring(0, endIndex);
     }
 
     private static String describe(Throwable error) {

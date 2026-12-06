@@ -34,7 +34,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly(project(":"))
+    compileOnly(project(":api"))
     compileOnly("io.papermc.paper:paper-api:1.21.7-R0.1-SNAPSHOT")
     compileOnly("net.milkbowl.vault:VaultUnlockedAPI:2.20")
 

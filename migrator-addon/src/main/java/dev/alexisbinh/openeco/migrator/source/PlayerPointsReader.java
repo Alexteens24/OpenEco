@@ -229,11 +229,7 @@ public final class PlayerPointsReader implements EconomySourceReader {
     }
 
     private static String sanitizeName(String name) {
-        String trimmed = name.trim();
-        if (trimmed.length() > 16) {
-            return trimmed.substring(0, 16);
-        }
-        return trimmed;
+        return name.trim();
     }
 
     private static String quoteIdentifier(String identifier) {

@@ -17,6 +17,7 @@
 package dev.alexisbinh.openeco.api;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -220,6 +221,20 @@ public interface OpenEcoApi {
     String format(BigDecimal amount);
 
     String format(BigDecimal amount, String currencyId);
+
+    /**
+     * Returns whether {@code amount} fits in OpenEco's persistent {@code DECIMAL(30,8)} balance column.
+     */
+    default boolean isPersistableAmount(BigDecimal amount) {
+        if (amount == null) {
+            return false;
+        }
+        if (amount.signum() != 0 && (long) amount.precision() - (long) amount.scale() > 23L) {
+            return false;
+        }
+        BigDecimal stored = amount.setScale(8, RoundingMode.HALF_UP);
+        return Math.max(0, stored.precision() - 8) <= 22;
+    }
 
     /**
      * Converts an amount of one currency into another on a single account.

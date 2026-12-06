@@ -160,7 +160,7 @@ public class PayCommand implements TabExecutor {
         PayResult result = service.pay(payer.getUniqueId(), target.getId(), currencyId, amount);
         switch (result.getStatus()) {
             case UNKNOWN_CURRENCY    -> messages.send(payer, "unknown-currency");
-            case INVALID_AMOUNT      -> messages.send(payer, "invalid-amount");
+            case INVALID_AMOUNT      -> messages.send(payer, "invalid-amount", Placeholder.unparsed("reason", ""));
             case SELF_TRANSFER      -> messages.send(payer, "self-pay");
             case INSUFFICIENT_FUNDS -> messages.send(payer, "insufficient-funds");
             case TOO_LOW            -> messages.send(payer, "pay-too-low",

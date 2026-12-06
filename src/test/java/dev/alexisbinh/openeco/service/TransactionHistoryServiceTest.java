@@ -116,4 +116,54 @@ class TransactionHistoryServiceTest {
             service.shutdown();
         }
     }
+
+    @Test
+    void paginationOffsetClampsNegativePagesAndPreventsIntOverflow() throws Exception {
+        java.util.List<Integer> capturedOffsets = new java.util.ArrayList<>();
+        TransactionRepository repository = new TransactionRepository() {
+            @Override
+            public void insertTransaction(TransactionEntry entry) { }
+
+            @Override
+            public List<TransactionEntry> getTransactions(UUID targetId, int limit, int offset) {
+                capturedOffsets.add(offset);
+                return List.of();
+            }
+
+            @Override
+            public List<TransactionEntry> getTransactions(UUID targetId, int limit, int offset,
+                    @Nullable TransactionType type, long fromMs, long toMs, @Nullable String currencyId) {
+                capturedOffsets.add(offset);
+                return List.of();
+            }
+
+            @Override
+            public int countTransactions(UUID targetId) {
+                return 0;
+            }
+
+            @Override
+            public int countTransactions(UUID targetId, @Nullable TransactionType type, long fromMs, long toMs,
+                    @Nullable String currencyId) {
+                return 0;
+            }
+
+            @Override
+            public int pruneTransactions(long cutoffMs) {
+                return 0;
+            }
+        };
+
+        TransactionHistoryService service = new TransactionHistoryService(
+                repository, "tx-offset-test", Logger.getLogger("tx-offset-test"));
+        try {
+            UUID id = UUID.randomUUID();
+            service.getTransactions(id, -3, 20);
+            service.getTransactions(id, Integer.MAX_VALUE, 20);
+            service.getTransactions(id, Integer.MAX_VALUE, 20, "openeco");
+            assertEquals(List.of(0, Integer.MAX_VALUE, Integer.MAX_VALUE), capturedOffsets);
+        } finally {
+            service.shutdown();
+        }
+    }
 }

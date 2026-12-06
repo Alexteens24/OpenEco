@@ -64,12 +64,10 @@ Resolve during plugin startup and fail fast if missing.
 
 ## Threading
 
-Call mutating methods from a safe server thread:
+In lazy storage mode, cold account JDBC loads happen on the caller thread before OpenEco hops to the server/global dispatch thread to take account locks and fire Bukkit events:
 
-- **Paper:** normal server thread.
-- **Folia:** owning region thread for the player or entity.
-
-The API does not move your work onto a safe thread.
+- **Sync callers** (Paper main thread / Folia owning region thread): safe for warm accounts, though cold lazy reads will wait on JDBC.
+- **Async callers**: safe to call from your own executor to keep cold lazy JDBC loads off latency-sensitive server threads; pre/post Bukkit events still run on the server dispatch thread.
 
 ## Result model
 
@@ -104,12 +102,14 @@ OpenEco uses result objects for normal business-rule failures (insufficient fund
 | `has(UUID, amount)` / `has(UUID, currencyId, amount)` | `boolean` |
 | `canDeposit(UUID, amount)` / `canDeposit(UUID, currencyId, amount)` | `BalanceCheckResult` |
 | `canWithdraw(UUID, amount)` / `canWithdraw(UUID, currencyId, amount)` | `BalanceCheckResult` |
-| `deposit(UUID, amount)` / `deposit(UUID, currencyId, amount)` | `BalanceChangeResult` |
+| `deposit(UUID, amount)` / `deposit(UUID, currencyId, amount)` / `deposit(UUID, currencyId, amount, source)` | `BalanceChangeResult` |
 | `withdraw(UUID, amount)` / `withdraw(UUID, currencyId, amount)` | `BalanceChangeResult` |
 | `setBalance(UUID, amount)` / `setBalance(UUID, currencyId, amount)` | `BalanceChangeResult` |
 | `reset(UUID)` / `reset(UUID, currencyId)` | `BalanceChangeResult` |
+| `convertCurrency(UUID, fromCurrencyId, toCurrencyId, debited, credited)` | `ExchangeResult` |
+| `isPersistableAmount(BigDecimal)` | `boolean` |
 
-`getBalance` returns `0` when the account does not exist. `CANCELLED` means another plugin cancelled the Bukkit event.
+`getBalance` returns `0` when the account does not exist. `CANCELLED` means another plugin cancelled the Bukkit event. `convertCurrency` applies both legs atomically inside a single account lock and returns `ExchangeResult`.
 
 ## Transfers
 

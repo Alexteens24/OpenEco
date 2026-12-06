@@ -93,11 +93,12 @@ class JdbcAccountRepositoryIntegrationTest {
                     try (Connection connection = DriverManager.getConnection(
                             dialect.getJdbcUrl(tempDir.toString(), filename));
                          PreparedStatement duplicate = connection.prepareStatement(
-                                 "INSERT INTO account_balances(account_id,currency_id,balance,updated_at) VALUES(?,?,?,?)")) {
+                                 "INSERT INTO account_balances(account_id,currency_id,normalized_currency_id,balance,updated_at) VALUES(?,?,?,?,?)")) {
                         duplicate.setString(1, aliceId.toString());
                         duplicate.setString(2, "OpenEco");
-                        duplicate.setBigDecimal(3, BigDecimal.ONE);
-                        duplicate.setLong(4, 2L);
+                        duplicate.setString(3, "openeco");
+                        duplicate.setBigDecimal(4, BigDecimal.ONE);
+                        duplicate.setLong(5, 2L);
                         duplicate.executeUpdate();
                     }
                     assertEquals(List.of(bobId, aliceId), repository.loadLeaderboardPage("OPENeco", 0, 10)
@@ -866,6 +867,82 @@ class JdbcAccountRepositoryIntegrationTest {
             } finally {
                 repository.close();
             }
+        }
+    }
+
+    @Test
+    void createsNormalizedCurrencyBalanceIndexAndBackfillsLegacyRowsOnce() throws Exception {
+        for (DatabaseDialect dialect : List.of(DatabaseDialect.SQLITE, DatabaseDialect.H2)) {
+            String filename = "legacy-balances-" + dialect.name().toLowerCase()
+                    + (dialect == DatabaseDialect.SQLITE ? ".db" : "");
+            UUID aliceId = UUID.randomUUID();
+            UUID bobId = UUID.randomUUID();
+            try (Connection raw = DriverManager.getConnection(dialect.getJdbcUrl(tempDir.toString(), filename));
+                 Statement stmt = raw.createStatement()) {
+                stmt.execute("""
+                    CREATE TABLE accounts (
+                        id VARCHAR(36) NOT NULL PRIMARY KEY,
+                        name VARCHAR(16) NOT NULL,
+                        balance DECIMAL(30,8) NOT NULL DEFAULT 0,
+                        created_at BIGINT NOT NULL,
+                        updated_at BIGINT NOT NULL
+                    )
+                    """);
+                stmt.execute("""
+                    CREATE TABLE account_balances (
+                        account_id VARCHAR(36) NOT NULL,
+                        currency_id VARCHAR(32) NOT NULL,
+                        balance DECIMAL(30,8) NOT NULL DEFAULT 0,
+                        updated_at BIGINT NOT NULL,
+                        PRIMARY KEY (account_id, currency_id)
+                    )
+                    """);
+                stmt.execute("INSERT INTO accounts(id,name,balance,created_at,updated_at) VALUES('"
+                        + aliceId + "','Alice',20.00,1,2)");
+                stmt.execute("INSERT INTO accounts(id,name,balance,created_at,updated_at) VALUES('"
+                        + bobId + "','Bob',50.00,1,2)");
+                stmt.execute("INSERT INTO account_balances(account_id,currency_id,balance,updated_at) VALUES('"
+                        + aliceId + "','OpenEco',20.00,2)");
+                stmt.execute("INSERT INTO account_balances(account_id,currency_id,balance,updated_at) VALUES('"
+                        + bobId + "','OPENECO',50.00,2)");
+                stmt.execute("INSERT INTO account_balances(account_id,currency_id,balance,updated_at) VALUES('"
+                        + aliceId + "','Gems',99.00,2)");
+            }
+
+            JdbcAccountRepository repo = new JdbcAccountRepository(dialect, tempDir.toString(), filename, "openeco");
+            try {
+                try (Connection conn = DriverManager.getConnection(dialect.getJdbcUrl(tempDir.toString(), filename))) {
+                    java.sql.DatabaseMetaData meta = conn.getMetaData();
+                    boolean foundIndex = false;
+                    for (String table : List.of("account_balances", "ACCOUNT_BALANCES")) {
+                        try (ResultSet rs = meta.getIndexInfo(null, null, table, false, false)) {
+                            while (rs.next()) {
+                                if ("idx_account_balances_currency_balance".equalsIgnoreCase(rs.getString("INDEX_NAME"))) {
+                                    foundIndex = true;
+                                }
+                            }
+                        }
+                    }
+                    assertTrue(foundIndex, "Expected idx_account_balances_currency_balance on " + dialect);
+                }
+
+                LeaderboardView page = repo.loadLeaderboardPage("openeco", 0, 10);
+                assertEquals(List.of(bobId, aliceId), page.entries().stream().map(e -> e.accountId()).toList());
+                assertEquals(1, repo.loadLeaderboardRank("GEMS", aliceId));
+            } finally {
+                repo.close();
+            }
+        }
+
+        String h2Name = "legacy-balances-h2";
+        List<String> secondStartupSql = new java.util.concurrent.CopyOnWriteArrayList<>();
+        JdbcAccountRepository secondRepo = new JdbcAccountRepository(
+                recordingH2DataSource(h2Name, secondStartupSql), DatabaseDialect.H2, "openeco");
+        try {
+            assertTrue(secondStartupSql.stream().noneMatch(sql -> sql.contains("UPDATE account_balances SET normalized_currency_id")),
+                    "Subsequent startups must not re-run account_balances normalized_currency_id backfill: " + secondStartupSql);
+        } finally {
+            secondRepo.close();
         }
     }
 

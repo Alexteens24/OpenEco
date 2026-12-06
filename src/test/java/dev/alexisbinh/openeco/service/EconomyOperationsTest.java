@@ -817,6 +817,78 @@ class EconomyOperationsTest {
         assertEquals(EconomyOperationResponse.FailureReason.BALANCE_LIMIT, ops.deposit(aliceId, new BigDecimal("10.00")).failureReason());
     }
 
+    @Test
+    void convertCurrency_insufficientFundsDoesNotDispatchPreEvents() {
+        config = multiCurrencyConfig(new BigDecimal("1000.00"));
+        UUID convertId = UUID.randomUUID();
+        AccountRecord convertAccount = new AccountRecord(convertId, "ConvertUser", "coins",
+                Map.of("coins", new BigDecimal("10.00"), "gems", BigDecimal.ZERO), 1L, 1L);
+        registry.create(convertAccount);
+        ops = buildOps(event -> { });
+
+        dev.alexisbinh.openeco.api.ExchangeResult result = ops.convertCurrency(
+                convertId, "coins", "gems", new BigDecimal("25.00"), new BigDecimal("5"));
+
+        assertEquals(dev.alexisbinh.openeco.api.ExchangeResult.Status.INSUFFICIENT_FUNDS, result.status());
+        assertTrue(dispatchedEvents.isEmpty(),
+                "convertCurrency must not dispatch BalanceChangeEvent with a negative newBalance");
+    }
+
+    @Test
+    void convertCurrency_balanceLimitDoesNotDispatchPreEvents() {
+        config = multiCurrencyConfig(new BigDecimal("100.00"));
+        UUID convertId = UUID.randomUUID();
+        AccountRecord convertAccount = new AccountRecord(convertId, "ConvertUser", "coins",
+                Map.of("coins", new BigDecimal("500.00"), "gems", new BigDecimal("95.00")), 1L, 1L);
+        registry.create(convertAccount);
+        ops = buildOps(event -> { });
+
+        dev.alexisbinh.openeco.api.ExchangeResult result = ops.convertCurrency(
+                convertId, "coins", "gems", new BigDecimal("50.00"), new BigDecimal("10.00"));
+
+        assertEquals(dev.alexisbinh.openeco.api.ExchangeResult.Status.BALANCE_LIMIT, result.status());
+        assertTrue(dispatchedEvents.isEmpty(),
+                "convertCurrency must not dispatch BalanceChangeEvent when destination exceeds max-balance");
+    }
+
+    @Test
+    void convertCurrency_successDispatchesEventsWithExactCommittedBalances() {
+        config = multiCurrencyConfig(new BigDecimal("1000.00"));
+        UUID convertId = UUID.randomUUID();
+        AccountRecord convertAccount = new AccountRecord(convertId, "ConvertUser", "coins",
+                Map.of("coins", new BigDecimal("100.00"), "gems", new BigDecimal("20.00")), 1L, 1L);
+        registry.create(convertAccount);
+        ops = buildOps(event -> { });
+
+        dev.alexisbinh.openeco.api.ExchangeResult result = ops.convertCurrency(
+                convertId, "coins", "gems", new BigDecimal("40.00"), new BigDecimal("10.00"));
+
+        assertTrue(result.isSuccess());
+        assertEquals(0, new BigDecimal("60.00").compareTo(result.fromBalanceAfter()));
+        assertEquals(0, new BigDecimal("30.00").compareTo(result.toBalanceAfter()));
+        assertEquals(4, dispatchedEvents.size());
+        BalanceChangedEvent debitChanged = (BalanceChangedEvent) dispatchedEvents.get(2);
+        BalanceChangedEvent creditChanged = (BalanceChangedEvent) dispatchedEvents.get(3);
+        assertEquals(0, new BigDecimal("60.00").compareTo(debitChanged.getNewBalance()));
+        assertEquals(0, new BigDecimal("30.00").compareTo(creditChanged.getNewBalance()));
+    }
+
+    private static EconomyConfigSnapshot multiCurrencyConfig(BigDecimal gemsMaxBalance) {
+        YamlConfiguration cfg = new YamlConfiguration();
+        cfg.set("currencies.default", "coins");
+        cfg.set("currencies.definitions.coins.name-singular", "Coin");
+        cfg.set("currencies.definitions.coins.name-plural", "Coins");
+        cfg.set("currencies.definitions.coins.decimal-digits", 2);
+        cfg.set("currencies.definitions.coins.starting-balance", 0.0);
+        cfg.set("currencies.definitions.coins.max-balance", -1);
+        cfg.set("currencies.definitions.gems.name-singular", "Gem");
+        cfg.set("currencies.definitions.gems.name-plural", "Gems");
+        cfg.set("currencies.definitions.gems.decimal-digits", 2);
+        cfg.set("currencies.definitions.gems.starting-balance", 0.0);
+        cfg.set("currencies.definitions.gems.max-balance", gemsMaxBalance != null ? gemsMaxBalance.doubleValue() : -1);
+        return EconomyConfigSnapshot.from(cfg);
+    }
+
     // ── helpers ───────────────────────────────────────────────────────────────
 
     private EconomyOperations buildOps(Consumer<Event> listener) {

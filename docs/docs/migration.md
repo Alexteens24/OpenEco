@@ -79,19 +79,21 @@ File: `plugins/OpenEcoMigrator/config.yml` — `target-currency` and optional `p
 
 ## Storage backend migration
 
-Built into OpenEco. Uses `storage.mysql` (or mariadb/postgresql) connection settings in config.
+Built into OpenEco. Uses `storage.mysql`, `storage.mariadb`, or `storage.postgresql` connection settings in config (and `storage.h2` / `storage.migration.target-type` when exporting to H2).
 
 Storage migrations run in the background: the command reports that it started, and the result is printed when the copy finishes. Only one storage migration can run at a time.
 
 | Command | Description |
 |---|---|
-| `/openecomigrate sqlitetomysql --scan` | Count rows in local SQLite and remote MySQL |
+| `/openecomigrate sqlitetomysql --scan` | Count rows in local SQLite/H2 and remote MySQL |
 | `/openecomigrate sqlitetomysql --dry-run` | Preview copy to MySQL |
-| `/openecomigrate sqlitetomysql --overwrite` | Copy data into MySQL |
-| `/openecomigrate mysqltosqlite --scan` | Count rows when exporting MySQL to local file |
-| `/openecomigrate mysqltosqlite --overwrite` | Copy MySQL data into local SQLite |
+| `/openecomigrate sqlitetomysql --overwrite` | Copy local data into MySQL |
+| `/openecomigrate mysqltosqlite --scan` | Count rows when exporting MySQL to local storage |
+| `/openecomigrate mysqltosqlite --overwrite` | Copy MySQL data into local SQLite/H2 |
+| `/openecomigrate sqlitetomariadb [--scan\|--dry-run\|--overwrite]` | Migrate between local storage and MariaDB (`mariadbtosqlite` to export back) |
+| `/openecomigrate sqlitetopostgresql [--scan\|--dry-run\|--overwrite]` | Migrate between local storage and PostgreSQL (`postgresqltosqlite` to export back) |
 
-After `sqlitetomysql`, set `storage.type: mysql` and restart. After `mysqltosqlite`, set `storage.type: sqlite` and restart.
+After uploading to a remote database, set `storage.type: mysql`, `mariadb`, or `postgresql` and restart. After exporting locally, set `storage.type: sqlite` (or `h2` when using `h2` target) and restart.
 
 Optional backup source when the server already runs on MySQL:
 

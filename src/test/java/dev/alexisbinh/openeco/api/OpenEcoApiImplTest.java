@@ -507,4 +507,23 @@ class OpenEcoApiImplTest {
                         && 0 == new BigDecimal("100.00").compareTo(entry.getBalanceBefore())
                         && 0 == new BigDecimal("100.00").compareTo(entry.getBalanceAfter())));
     }
+
+    @Test
+    void topAccountsClampsHugePageOffsetInsteadOfOverflowingToZero() {
+        when(service.getLeaderboardPage(Integer.MAX_VALUE, 20))
+                .thenReturn(new dev.alexisbinh.openeco.service.LeaderboardView(5, List.of()));
+        when(service.getCanonicalCurrencyId("coins")).thenReturn("coins");
+        when(service.getLeaderboardPage("coins", Integer.MAX_VALUE, 20))
+                .thenReturn(new dev.alexisbinh.openeco.service.LeaderboardView(5, List.of()));
+
+        LeaderboardPage defaultPage = api.getTopAccounts(Integer.MAX_VALUE, 20);
+        LeaderboardPage currencyPage = api.getTopAccounts(Integer.MAX_VALUE, 20, "coins");
+
+        assertEquals(0, defaultPage.entries().size());
+        assertEquals(0, currencyPage.entries().size());
+        verify(service).getLeaderboardPage(Integer.MAX_VALUE, 20);
+        verify(service).getLeaderboardPage("coins", Integer.MAX_VALUE, 20);
+        assertEquals(true, api.isPersistableAmount(new BigDecimal("100.00")));
+        assertEquals(false, api.isPersistableAmount(new BigDecimal("1E+30")));
+    }
 }

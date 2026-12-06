@@ -44,17 +44,46 @@ import java.util.stream.Collectors;
 public final class MigrateCommand implements TabExecutor {
 
     private static final MiniMessage MM = MiniMessage.miniMessage();
-    private static final String SQLITE_TO_MYSQL = "sqlitetomysql";
     /**
      * Dynamic text (exception messages, migration errors, command labels) is inserted with
      * {@link Placeholder#unparsed}: concatenating it into the template would let legacy
      * formatting codes crash the parse and tags in imported data render as components.
      */
     private static final String UNKNOWN_ERROR = "unknown error";
-    private static final String MYSQL_TO_SQLITE = "mysqltosqlite";
     private static final String VAULT_SOURCE = "vault";
-    private static final List<String> STORAGE_SOURCES = List.of(SQLITE_TO_MYSQL, MYSQL_TO_SQLITE);
+    private static final List<String> STORAGE_SOURCES = List.of(
+            "sqlitetomysql", "mysqltosqlite",
+            "sqlitetomariadb", "mariadbtosqlite",
+            "sqlitetopostgresql", "postgresqltosqlite");
     private static final List<String> FLAGS = List.of("--scan", "--dry-run", "--overwrite");
+
+    record StorageRoute(DatabaseDialect localDialect, DatabaseDialect remoteDialect, boolean localToRemote) {
+    }
+
+    static @Nullable StorageRoute parseStorageRoute(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "sqlitetomysql" -> new StorageRoute(DatabaseDialect.SQLITE, DatabaseDialect.MYSQL, true);
+            case "mysqltosqlite" -> new StorageRoute(DatabaseDialect.SQLITE, DatabaseDialect.MYSQL, false);
+            case "sqlitetomariadb" -> new StorageRoute(DatabaseDialect.SQLITE, DatabaseDialect.MARIADB, true);
+            case "mariadbtosqlite" -> new StorageRoute(DatabaseDialect.SQLITE, DatabaseDialect.MARIADB, false);
+            case "sqlitetopostgresql", "sqlitetopostgres" ->
+                    new StorageRoute(DatabaseDialect.SQLITE, DatabaseDialect.POSTGRESQL, true);
+            case "postgresqltosqlite", "postgrestosqlite" ->
+                    new StorageRoute(DatabaseDialect.SQLITE, DatabaseDialect.POSTGRESQL, false);
+            case "h2tomysql" -> new StorageRoute(DatabaseDialect.H2, DatabaseDialect.MYSQL, true);
+            case "mysqltoh2" -> new StorageRoute(DatabaseDialect.H2, DatabaseDialect.MYSQL, false);
+            case "h2tomariadb" -> new StorageRoute(DatabaseDialect.H2, DatabaseDialect.MARIADB, true);
+            case "mariadbtoh2" -> new StorageRoute(DatabaseDialect.H2, DatabaseDialect.MARIADB, false);
+            case "h2topostgresql", "h2topostgres" ->
+                    new StorageRoute(DatabaseDialect.H2, DatabaseDialect.POSTGRESQL, true);
+            case "postgresqltoh2", "postgrestoh2" ->
+                    new StorageRoute(DatabaseDialect.H2, DatabaseDialect.POSTGRESQL, false);
+            default -> null;
+        };
+    }
 
     interface MigrationBridge {
         boolean isAvailable();
@@ -142,14 +171,15 @@ public final class MigrateCommand implements TabExecutor {
             return true;
         }
 
-        if (STORAGE_SOURCES.contains(source)) {
-            return handleStorageAsync(sender, source, scan, dryRun, overwrite);
+        StorageRoute route = parseStorageRoute(source);
+        if (route != null) {
+            return handleStorageAsync(sender, route, scan, dryRun, overwrite);
         }
 
         if (!bridge.isAvailable()) {
             sender.sendMessage(MM.deserialize("<red>Economy plugin import requires the <white>OpenEcoMigrator <red>addon."));
             sender.sendMessage(MM.deserialize(
-                    "<gray>Storage migration: <white>/<label> sqlitetomysql <gray>or <white>/<label> mysqltosqlite",
+                    "<gray>Storage migration: <white>/<label> <sqlitetomysql|sqlitetomariadb|sqlitetopostgresql|...>",
                     Placeholder.unparsed("label", label)));
             return true;
         }
@@ -208,7 +238,7 @@ public final class MigrateCommand implements TabExecutor {
      * minutes on large databases. Running that on the main thread froze the entire server;
      * it now runs on the async scheduler and only the replies hop back to the main thread.
      */
-    private boolean handleStorageAsync(CommandSender sender, String source,
+    private boolean handleStorageAsync(CommandSender sender, StorageRoute route,
                                        boolean scan, boolean dryRun, boolean overwrite) {
         if (!migrationRunning.compareAndSet(false, true)) {
             sender.sendMessage(MM.deserialize("<red>A migration is already running."));
@@ -217,7 +247,7 @@ public final class MigrateCommand implements TabExecutor {
         sender.sendMessage(MM.deserialize("<gray>Storage migration started; the result will be reported when it finishes."));
         plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
             try {
-                handleStorage(sender, source, scan, dryRun, overwrite);
+                handleStorage(sender, route, scan, dryRun, overwrite);
             } finally {
                 migrationRunning.set(false);
             }
@@ -233,13 +263,13 @@ public final class MigrateCommand implements TabExecutor {
         }
     }
 
-    private boolean handleStorage(CommandSender sender, String source,
+    private boolean handleStorage(CommandSender sender, StorageRoute route,
                                   boolean scan, boolean dryRun, boolean overwrite) {
         try {
-            if (SQLITE_TO_MYSQL.equals(source)) {
-                return handleSqliteToMysql(sender, scan, dryRun, overwrite);
+            if (route.localToRemote()) {
+                return handleLocalToRemote(sender, route, scan, dryRun, overwrite);
             }
-            return handleMysqlToSqlite(sender, scan, dryRun, overwrite);
+            return handleRemoteToLocal(sender, route, scan, dryRun, overwrite);
         } catch (Exception e) {
             reply(sender, migrationFailed(e.getMessage()));
             plugin.getLogger().severe("Storage migration failed: " + e.getMessage());
@@ -247,7 +277,7 @@ public final class MigrateCommand implements TabExecutor {
         }
     }
 
-    private boolean handleSqliteToMysql(CommandSender sender, boolean scan,
+    private boolean handleLocalToRemote(CommandSender sender, StorageRoute route, boolean scan,
                                         boolean dryRun, boolean overwrite) throws Exception {
         DatabaseDialect active = activeDialect();
         if (!active.isLocal() && !usesBackupSource()) {
@@ -255,37 +285,35 @@ public final class MigrateCommand implements TabExecutor {
                     "<red>Active storage is already remote. Configure storage.migration.source-* for a local backup file."));
             return true;
         }
-        if (active == DatabaseDialect.MYSQL && !usesBackupSource()) {
-            reply(sender, MM.deserialize(
-                    "<red>Already using MySQL. Use <white>/openecomigrate mysqltosqlite <red>to export locally."));
-            return true;
-        }
 
-        JdbcAccountRepository source = openSqliteSource();
+        JdbcAccountRepository source = openLocalSource();
         JdbcAccountRepository target = StorageMigrator.openRemoteTarget(
-                DatabaseDialect.MYSQL, plugin.getConfig(), plugin.resolveDefaultCurrencyId());
+                route.remoteDialect(), plugin.getConfig(), plugin.resolveDefaultCurrencyId());
         try {
-            return runStorageMigration(sender, source, target, DatabaseDialect.MYSQL, scan, dryRun, overwrite);
+            return runStorageMigration(sender, source, target, route.remoteDialect(), scan, dryRun, overwrite);
         } finally {
             closeIfNotLive(source);
             target.close();
         }
     }
 
-    private boolean handleMysqlToSqlite(CommandSender sender, boolean scan,
-                                          boolean dryRun, boolean overwrite) throws Exception {
+    private boolean handleRemoteToLocal(CommandSender sender, StorageRoute route, boolean scan,
+                                        boolean dryRun, boolean overwrite) throws Exception {
         DatabaseDialect active = activeDialect();
         if (active.isLocal() && !usesBackupSource()) {
+            String remoteName = route.remoteDialect().name().toLowerCase(Locale.ROOT);
             reply(sender, MM.deserialize(
-                    "<red>Active storage is already local. Use <white>/openecomigrate sqlitetomysql <red>to upload to MySQL."));
+                    "<red>Active storage is already local. Use <white>/openecomigrate "
+                            + active.name().toLowerCase(Locale.ROOT) + "to" + remoteName
+                            + " <red>to upload to " + remoteName + "."));
             return true;
         }
 
-        JdbcAccountRepository source = openMysqlSource();
+        JdbcAccountRepository source = openRemoteSource(route.remoteDialect());
         JdbcAccountRepository target = StorageMigrator.openLocalTarget(
-                plugin.getConfig(), plugin.getDataFolder(), plugin.resolveDefaultCurrencyId());
+                plugin.getConfig(), plugin.getDataFolder(), plugin.resolveDefaultCurrencyId(), route.localDialect());
         try {
-            return runStorageMigration(sender, source, target, DatabaseDialect.SQLITE, scan, dryRun, overwrite);
+            return runStorageMigration(sender, source, target, target.dialect(), scan, dryRun, overwrite);
         } finally {
             closeIfNotLive(source);
             if (target != plugin.getRepository()) {
@@ -327,15 +355,13 @@ public final class MigrateCommand implements TabExecutor {
             return true;
         }
         if (!dryRun) {
-            String hint = targetDialect == DatabaseDialect.MYSQL
-                    ? "storage.type: mysql"
-                    : "storage.type: sqlite";
+            String hint = "storage.type: " + targetDialect.name().toLowerCase(Locale.ROOT);
             reply(sender, MM.deserialize("<green>Migration finished. Set <white>" + hint + " <green>in config.yml, then restart."));
         }
         return true;
     }
 
-    private JdbcAccountRepository openSqliteSource() throws Exception {
+    private JdbcAccountRepository openLocalSource() throws Exception {
         if (usesBackupSource()) {
             return StorageMigrator.openLocalSource(
                     plugin.getConfig(), plugin.getDataFolder(), plugin.resolveDefaultCurrencyId());
@@ -346,13 +372,13 @@ public final class MigrateCommand implements TabExecutor {
         return jdbc;
     }
 
-    private JdbcAccountRepository openMysqlSource() throws Exception {
-        if (activeDialect() == DatabaseDialect.MYSQL
+    private JdbcAccountRepository openRemoteSource(DatabaseDialect remoteDialect) throws Exception {
+        if (activeDialect() == remoteDialect
                 && plugin.getRepository() instanceof JdbcAccountRepository jdbc) {
             return jdbc;
         }
         return StorageMigrator.openRemoteTarget(
-                DatabaseDialect.MYSQL, plugin.getConfig(), plugin.resolveDefaultCurrencyId());
+                remoteDialect, plugin.getConfig(), plugin.resolveDefaultCurrencyId());
     }
 
     private DatabaseDialect activeDialect() {
@@ -407,7 +433,8 @@ public final class MigrateCommand implements TabExecutor {
         sender.sendMessage(MM.deserialize("<gold>/<label> <source> [flags]",
                 Placeholder.unparsed("label", label)));
         sender.sendMessage(MM.deserialize("<gray>Flags: <white>--scan <gray>preview, <white>--dry-run <gray>preview import, <white>--overwrite <gray>replace target data"));
-        sender.sendMessage(MM.deserialize("<gray>Storage: <white>sqlitetomysql<gray>, <white>mysqltosqlite"));
+        sender.sendMessage(MM.deserialize(
+                "<gray>Storage: <white>" + String.join("<gray>, <white>", STORAGE_SOURCES)));
         if (bridge.isAvailable()) {
             try {
                 bridge.sendSourceList(sender);

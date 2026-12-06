@@ -234,4 +234,102 @@ class StorageMigratorIntegrationTest {
             repo.close();
         }
     }
+
+    @Test
+    void scanDryRunAndMigrateIncludeSystemAccountsWithMatchingTotals() throws Exception {
+        Path sourceDir = tempDir.resolve("sys-source");
+        Path targetDir = tempDir.resolve("sys-target");
+        sourceDir.toFile().mkdirs();
+        targetDir.toFile().mkdirs();
+
+        JdbcAccountRepository source = new JdbcAccountRepository(
+                DatabaseDialect.SQLITE, sourceDir.toString(), "economy.db", "openeco");
+        JdbcAccountRepository target = new JdbcAccountRepository(
+                DatabaseDialect.H2, targetDir.toString(), "economy", "openeco");
+        try {
+            UUID playerId = UUID.randomUUID();
+            UUID treasuryId = UUID.randomUUID();
+            source.upsertBatch(List.of(
+                    new AccountRecord(playerId, "Player", new BigDecimal("50.00"), 1L, 1L),
+                    new AccountRecord(treasuryId, "Server-Treasury", "openeco",
+                            java.util.Map.of("openeco", new BigDecimal("250.00")), 1L, 1L, true)));
+
+            StorageMigrationStats stats = StorageMigrator.scan(source);
+            assertEquals(2, stats.accounts(), "scan must count system accounts so totals match copied records");
+
+            StorageMigrationReport dryRun = StorageMigrator.migrate(source, target, DatabaseDialect.H2, true, true);
+            assertEquals(2, dryRun.accountsCopied(), "dry-run must predict all copied accounts including system");
+
+            StorageMigrationReport actual = StorageMigrator.migrate(source, target, DatabaseDialect.H2, false, true);
+            assertEquals(2, actual.accountsCopied());
+            assertTrue(target.loadAccount(treasuryId).orElseThrow().isSystemAccount());
+        } finally {
+            source.close();
+            target.close();
+        }
+    }
+
+    @Test
+    void migrateStreamsAccountBatchesWithoutCallingLoadAll() throws Exception {
+        Path sourceDir = tempDir.resolve("stream-source");
+        Path targetDir = tempDir.resolve("stream-target");
+        sourceDir.toFile().mkdirs();
+        targetDir.toFile().mkdirs();
+
+        JdbcAccountRepository source = new JdbcAccountRepository(
+                DatabaseDialect.SQLITE, sourceDir.toString(), "economy.db", "openeco") {
+            @Override
+            public List<AccountRecord> loadAll() {
+                throw new AssertionError("StorageMigrator must stream accounts via loadBatches rather than loadAll()");
+            }
+        };
+        JdbcAccountRepository target = new JdbcAccountRepository(
+                DatabaseDialect.H2, targetDir.toString(), "economy", "openeco");
+        try {
+            List<AccountRecord> seed = new ArrayList<>();
+            for (int i = 0; i < 235; i++) {
+                seed.add(new AccountRecord(UUID.randomUUID(), "Player" + i, new BigDecimal(i), 1L, 1L));
+            }
+            source.upsertBatch(seed);
+
+            StorageMigrationReport report = StorageMigrator.migrate(source, target, DatabaseDialect.H2, false, true);
+            assertTrue(report.errors().isEmpty());
+            assertEquals(235, report.accountsCopied());
+            assertEquals(235, target.countAccounts());
+        } finally {
+            source.close();
+            target.close();
+        }
+    }
+
+    @Test
+    void migrateDoesNotClearExistingTargetWhenSourceBatchReadFailsBeforeFirstBatch() throws Exception {
+        Path sourceDir = tempDir.resolve("fail-source");
+        Path targetDir = tempDir.resolve("fail-target");
+        sourceDir.toFile().mkdirs();
+        targetDir.toFile().mkdirs();
+
+        UUID existingTargetId = UUID.randomUUID();
+        JdbcAccountRepository source = new JdbcAccountRepository(
+                DatabaseDialect.SQLITE, sourceDir.toString(), "economy.db", "openeco") {
+            @Override
+            public void loadBatches(int batchSize, AccountBatchConsumer consumer) throws java.sql.SQLException {
+                throw new java.sql.SQLException("simulated source read failure before first batch");
+            }
+        };
+        JdbcAccountRepository target = new JdbcAccountRepository(
+                DatabaseDialect.H2, targetDir.toString(), "economy", "openeco");
+        try {
+            source.upsertBatch(List.of(new AccountRecord(UUID.randomUUID(), "SourcePlayer", BigDecimal.TEN, 1L, 1L)));
+            target.upsertBatch(List.of(new AccountRecord(existingTargetId, "TargetPlayer", new BigDecimal("99.00"), 1L, 1L)));
+
+            org.junit.jupiter.api.Assertions.assertThrows(java.sql.SQLException.class,
+                    () -> StorageMigrator.migrate(source, target, DatabaseDialect.H2, false, true));
+            assertTrue(target.loadAccount(existingTargetId).isPresent(),
+                    "target must remain untouched when source fails before emitting the first batch");
+        } finally {
+            source.close();
+            target.close();
+        }
+    }
 }

@@ -197,6 +197,105 @@ class AccountServiceFlushFallbackTest {
         }
     }
 
+    /**
+     * Regression test for H4: single-account flush must release persistenceLock before
+     * waiting on history drain / JDBC upsert so account creation on another thread is not stalled.
+     */
+    @Test
+    void singleAccountFlushDoesNotBlockAccountCreationDuringStorageWrite() throws Exception {
+        CountDownLatch writeStarted = new CountDownLatch(1);
+        CountDownLatch releaseWrite = new CountDownLatch(1);
+        AtomicBoolean armed = new AtomicBoolean();
+        JdbcAccountRepository repository = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "flush-nonblocking") {
+            @Override
+            public void upsertBatch(Collection<AccountRecord> records) throws SQLException {
+                if (armed.compareAndSet(true, false)) {
+                    writeStarted.countDown();
+                    try {
+                        releaseWrite.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                super.upsertBatch(records);
+            }
+        };
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            AccountService service = newService(repository);
+            UUID firstId = UUID.randomUUID();
+            UUID secondId = UUID.randomUUID();
+            assertTrue(service.createAccount(firstId, "First"));
+            service.flushDirty();
+
+            setBalance(service, firstId, HEALTHY);
+            armed.set(true);
+            Future<Boolean> singleFlush = pool.submit(() -> service.flushAccount(firstId));
+            assertTrue(writeStarted.await(5, TimeUnit.SECONDS));
+
+            Future<Boolean> createOther = pool.submit(() -> service.createAccount(secondId, "Second"));
+            assertTrue(createOther.get(1, TimeUnit.SECONDS),
+                    "createAccount must not wait for an in-flight single-account JDBC upsert");
+
+            releaseWrite.countDown();
+            assertTrue(singleFlush.get(5, TimeUnit.SECONDS));
+            assertEquals(0, HEALTHY.compareTo(persistedBalance(repository, firstId).orElseThrow()));
+
+            service.shutdown();
+        } finally {
+            releaseWrite.countDown();
+            pool.shutdownNow();
+            repository.close();
+        }
+    }
+
+    @Test
+    void lazyCreateAccountDoesNotBlockFlushDirtyDuringStorageInsert() throws Exception {
+        CountDownLatch insertStarted = new CountDownLatch(1);
+        CountDownLatch releaseInsert = new CountDownLatch(1);
+        AtomicBoolean armed = new AtomicBoolean();
+        JdbcAccountRepository repository = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "lazy-create-nonblocking") {
+            @Override
+            public boolean insertAccount(AccountRecord record) throws SQLException {
+                if (armed.compareAndSet(true, false)) {
+                    insertStarted.countDown();
+                    try {
+                        releaseInsert.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return super.insertAccount(record);
+            }
+        };
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            AccountService service = newService(repository, "lazy");
+            UUID existingId = UUID.randomUUID();
+            UUID newId = UUID.randomUUID();
+            assertTrue(service.createAccount(existingId, "Existing"));
+            setBalance(service, existingId, HEALTHY);
+
+            armed.set(true);
+            Future<Boolean> createFuture = pool.submit(() -> service.createAccount(newId, "NewPlayer"));
+            assertTrue(insertStarted.await(5, TimeUnit.SECONDS));
+
+            Future<Boolean> flushFuture = pool.submit(service::flushDirty);
+            assertTrue(flushFuture.get(1, TimeUnit.SECONDS),
+                    "flushDirty must not stall on persistenceLock while lazy insertAccount waits on storage");
+
+            releaseInsert.countDown();
+            assertTrue(createFuture.get(5, TimeUnit.SECONDS));
+            assertEquals(0, HEALTHY.compareTo(persistedBalance(repository, existingId).orElseThrow()));
+
+            service.shutdown();
+        } finally {
+            releaseInsert.countDown();
+            pool.shutdownNow();
+            repository.close();
+        }
+    }
+
     // ── helpers ───────────────────────────────────────────────────────────────
 
     private static Optional<BigDecimal> persistedBalance(AccountRepository repository, UUID id) throws SQLException {
@@ -220,6 +319,10 @@ class AccountServiceFlushFallbackTest {
     }
 
     private static AccountService newService(AccountRepository repository) {
+        return newService(repository, "eager");
+    }
+
+    private static AccountService newService(AccountRepository repository, String loadingMode) {
         YamlConfiguration config = new YamlConfiguration();
         config.set("currencies.default", "openeco");
         config.set("currencies.definitions.openeco.name-singular", "Dollar");
@@ -232,7 +335,7 @@ class AccountServiceFlushFallbackTest {
         config.set("pay.min-amount", 0.01);
         config.set("baltop.refresh-interval-seconds", 30);
         config.set("history.retention-days", -1);
-        config.set("account-loading.mode", "eager");
+        config.set("account-loading.mode", loadingMode);
         return new AccountService(repository, Logger.getLogger("openeco-flush-fallback-test"), "openeco-test", config, event -> { });
     }
 }

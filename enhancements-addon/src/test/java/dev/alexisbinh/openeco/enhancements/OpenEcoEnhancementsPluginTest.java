@@ -81,4 +81,15 @@ class OpenEcoEnhancementsPluginTest {
         verify(logger).warning("perm-cap tier 'openeco.cap.vip' configures 60 above OpenEco max-balance 50 for currency 'gems'; core will still enforce the currency limit.");
         verify(logger, never()).warning("perm-cap tier 'openeco.cap.vip' configures 60.00 above OpenEco max-balance 500.00 for currency 'coins'; core will still enforce the currency limit.");
     }
+
+    @Test
+    void pluginDescriptorDeclaresFoliaSupportAndMinimumApiVersion() throws Exception {
+        org.bukkit.configuration.file.YamlConfiguration descriptor = new org.bukkit.configuration.file.YamlConfiguration();
+        try (java.io.InputStream stream = getClass().getClassLoader().getResourceAsStream("plugin.yml")) {
+            org.junit.jupiter.api.Assertions.assertNotNull(stream, "plugin.yml missing");
+            descriptor.loadFromString(new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(descriptor.getBoolean("folia-supported"));
+        org.junit.jupiter.api.Assertions.assertEquals("1.20", descriptor.getString("api-version"));
+    }
 }

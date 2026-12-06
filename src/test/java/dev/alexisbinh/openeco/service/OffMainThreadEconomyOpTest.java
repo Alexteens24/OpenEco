@@ -34,6 +34,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.logging.Logger;
@@ -83,6 +84,66 @@ class OffMainThreadEconomyOpTest {
             assertTrue(payResult.isSuccess(), () -> "pay failed: " + payResult.getStatus());
             assertEquals(0, new BigDecimal("90.00").compareTo(service.getBalance(from)));
             assertEquals(0, new BigDecimal("10.00").compareTo(service.getBalance(to)));
+            service.shutdown();
+        } finally {
+            caller.shutdownNow();
+            dispatcher.shutdown();
+            repository.close();
+        }
+    }
+
+    @Test
+    void coldLazyAccountLoadsOnCallerThreadWithoutBlockingDispatchThread() throws Exception {
+        AtomicBoolean probeOnLoad = new AtomicBoolean();
+        AtomicReference<Throwable> probeFailure = new AtomicReference<>();
+        MarshallingDispatcher dispatcher = new MarshallingDispatcher();
+        JdbcAccountRepository repository = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "offmain-lazy") {
+            @Override
+            public java.util.Optional<dev.alexisbinh.openeco.model.AccountRecord> loadAccount(UUID id) throws java.sql.SQLException {
+                if (probeOnLoad.get()) {
+                    try {
+                        dispatcher.probeFree().get(1, TimeUnit.SECONDS);
+                    } catch (Throwable error) {
+                        probeFailure.compareAndSet(null, error);
+                    }
+                }
+                return super.loadAccount(id);
+            }
+        };
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        try {
+            UUID coldA = UUID.randomUUID();
+            UUID coldB = UUID.randomUUID();
+            UUID coldC = UUID.randomUUID();
+            long now = System.currentTimeMillis();
+            repository.upsertBatch(java.util.List.of(
+                    new dev.alexisbinh.openeco.model.AccountRecord(
+                            coldA, "ColdA", "openeco", java.util.Map.of("openeco", new BigDecimal("50.00")), now, now),
+                    new dev.alexisbinh.openeco.model.AccountRecord(
+                            coldB, "ColdB", "openeco", java.util.Map.of("openeco", new BigDecimal("100.00")), now, now),
+                    new dev.alexisbinh.openeco.model.AccountRecord(
+                            coldC, "ColdC", "openeco", java.util.Map.of("openeco", BigDecimal.ZERO), now, now)));
+
+            AccountService service = newService(repository, dispatcher, "lazy");
+            probeOnLoad.set(true);
+
+            EconomyOperationResponse depositResp = caller.submit(
+                    () -> service.deposit(coldA, new BigDecimal("25.00"))).get(10, TimeUnit.SECONDS);
+            assertTrue(depositResp.transactionSuccess(), "deposit on cold lazy account should succeed");
+            if (probeFailure.get() != null) {
+                throw new AssertionError("dispatch thread was blocked waiting for lazy deposit JDBC load", probeFailure.get());
+            }
+
+            PayResult payResult = caller.submit(
+                    () -> service.pay(coldB, coldC, new BigDecimal("15.00"))).get(10, TimeUnit.SECONDS);
+            assertTrue(payResult.isSuccess(), () -> "pay on cold lazy accounts failed: " + payResult.getStatus());
+            if (probeFailure.get() != null) {
+                throw new AssertionError("dispatch thread was blocked waiting for lazy pay JDBC load", probeFailure.get());
+            }
+
+            assertEquals(0, new BigDecimal("75.00").compareTo(service.getBalance(coldA)));
+            assertEquals(0, new BigDecimal("85.00").compareTo(service.getBalance(coldB)));
+            assertEquals(0, new BigDecimal("15.00").compareTo(service.getBalance(coldC)));
             service.shutdown();
         } finally {
             caller.shutdownNow();
@@ -150,12 +211,20 @@ class OffMainThreadEconomyOpTest {
             }
         }
 
+        Future<Boolean> probeFree() {
+            return dispatchThread.submit(() -> true);
+        }
+
         void shutdown() {
             dispatchThread.shutdownNow();
         }
     }
 
     private static AccountService newService(JdbcAccountRepository repository, EventDispatcher dispatcher) {
+        return newService(repository, dispatcher, "eager");
+    }
+
+    private static AccountService newService(JdbcAccountRepository repository, EventDispatcher dispatcher, String loadingMode) {
         YamlConfiguration config = new YamlConfiguration();
         config.set("currencies.default", "openeco");
         config.set("currencies.definitions.openeco.name-singular", "Dollar");
@@ -168,6 +237,7 @@ class OffMainThreadEconomyOpTest {
         config.set("pay.min-amount", 0.01);
         config.set("baltop.refresh-interval-seconds", 30);
         config.set("history.retention-days", -1);
+        config.set("account-loading.mode", loadingMode);
         return new AccountService(repository, Logger.getLogger("openeco-offmain-test"), "openeco-test", config, dispatcher);
     }
 }

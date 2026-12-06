@@ -76,4 +76,71 @@ class EcoCommandTest {
         assertFalse(EcoCommand.hasAnySubcommandPermission(unauthorized));
         assertTrue(EcoCommand.hasAnySubcommandPermission(partialAdmin));
     }
+
+    @Test
+    void giveTakeSetDistinguishFrozenCancelledAndInsufficientFunds() {
+        YamlConfiguration cfg = new YamlConfiguration();
+        cfg.set("messages.account-frozen", "<red>Account frozen");
+        cfg.set("messages.eco-failed", "<red>Failed: <gray><reason>");
+        cfg.set("messages.eco-give-failed", "<red>Give failed for <player>");
+        cfg.set("messages.eco-take-failed", "<red>Take failed for <player>. Insufficient funds.");
+        cfg.set("messages.eco-set-failed", "<red>Set failed for <player>");
+        cfg.set("messages.eco-balance-limit", "<red>Limit <limit> for <player>");
+        EcoCommand cmd = new EcoCommand(service, mock(OpenEcoPlugin.class), new Messages(cfg));
+
+        java.util.UUID targetId = java.util.UUID.randomUUID();
+        dev.alexisbinh.openeco.model.AccountRecord alice = new dev.alexisbinh.openeco.model.AccountRecord(
+                targetId, "Alice", java.math.BigDecimal.TEN, 1L, 1L);
+        when(service.findByName("Alice")).thenReturn(java.util.Optional.of(alice));
+        when(service.getCurrencyId()).thenReturn("openeco");
+        when(service.hasCurrency("openeco")).thenReturn(true);
+        CommandSender admin = mock(CommandSender.class);
+        when(admin.hasPermission(org.mockito.ArgumentMatchers.anyString())).thenReturn(true);
+
+        when(service.withdraw(org.mockito.ArgumentMatchers.eq(targetId), org.mockito.ArgumentMatchers.eq("openeco"),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(new dev.alexisbinh.openeco.service.EconomyOperationResponse(
+                        java.math.BigDecimal.TEN, java.math.BigDecimal.TEN,
+                        dev.alexisbinh.openeco.service.EconomyOperationResponse.ResponseType.FAILURE,
+                        dev.alexisbinh.openeco.service.EconomyOperationResponse.FailureReason.FROZEN,
+                        "Account is frozen"));
+        cmd.onCommand(admin, bukkitCommand, "eco", new String[]{"take", "Alice", "10"});
+
+        when(service.deposit(org.mockito.ArgumentMatchers.eq(targetId), org.mockito.ArgumentMatchers.eq("openeco"),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(new dev.alexisbinh.openeco.service.EconomyOperationResponse(
+                        java.math.BigDecimal.TEN, java.math.BigDecimal.TEN,
+                        dev.alexisbinh.openeco.service.EconomyOperationResponse.ResponseType.FAILURE,
+                        dev.alexisbinh.openeco.service.EconomyOperationResponse.FailureReason.CANCELLED,
+                        "Cancelled by plugin"));
+        cmd.onCommand(admin, bukkitCommand, "eco", new String[]{"give", "Alice", "10"});
+
+        when(service.withdraw(org.mockito.ArgumentMatchers.eq(targetId), org.mockito.ArgumentMatchers.eq("openeco"),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(new dev.alexisbinh.openeco.service.EconomyOperationResponse(
+                        java.math.BigDecimal.TEN, java.math.BigDecimal.ZERO,
+                        dev.alexisbinh.openeco.service.EconomyOperationResponse.ResponseType.FAILURE,
+                        dev.alexisbinh.openeco.service.EconomyOperationResponse.FailureReason.INSUFFICIENT_FUNDS,
+                        "Insufficient funds"));
+        cmd.onCommand(admin, bukkitCommand, "eco", new String[]{"take", "Alice", "10"});
+
+        when(service.getFormattedMaxBalance("openeco")).thenReturn("100");
+        when(service.set(org.mockito.ArgumentMatchers.eq(targetId), org.mockito.ArgumentMatchers.eq("openeco"),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(new dev.alexisbinh.openeco.service.EconomyOperationResponse(
+                        java.math.BigDecimal.TEN, java.math.BigDecimal.ZERO,
+                        dev.alexisbinh.openeco.service.EconomyOperationResponse.ResponseType.FAILURE,
+                        dev.alexisbinh.openeco.service.EconomyOperationResponse.FailureReason.BALANCE_LIMIT,
+                        "Balance limit reached"));
+        cmd.onCommand(admin, bukkitCommand, "eco", new String[]{"set", "Alice", "200"});
+
+        org.mockito.ArgumentCaptor<net.kyori.adventure.text.Component> sent =
+                org.mockito.ArgumentCaptor.forClass(net.kyori.adventure.text.Component.class);
+        org.mockito.Mockito.verify(admin, org.mockito.Mockito.times(4)).sendMessage(sent.capture());
+        var serializer = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText();
+        assertEquals("Account frozen", serializer.serialize(sent.getAllValues().get(0)));
+        assertEquals("Failed: Cancelled by plugin", serializer.serialize(sent.getAllValues().get(1)));
+        assertEquals("Take failed for Alice. Insufficient funds.", serializer.serialize(sent.getAllValues().get(2)));
+        assertEquals("Limit 100 for Alice", serializer.serialize(sent.getAllValues().get(3)));
+    }
 }

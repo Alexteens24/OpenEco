@@ -20,7 +20,7 @@ It is meant for networks where backend Paper or Folia servers share one remote M
 ## Install
 
 1. Configure OpenEco on every backend to use MySQL, MariaDB, or PostgreSQL.
-2. Set `cross-server.enabled: true` in each backend's `plugins/OpenEco/config.yml`.
+2. Set `cross-server.enabled: true` in each backend's `plugins/openeco/config.yml`.
 3. Place this addon jar on the Velocity proxy.
 4. Restart the proxy and all backend servers.
 
@@ -37,8 +37,9 @@ It is meant for networks where backend Paper or Folia servers share one remote M
 - This addon assumes normal player handoff: one active backend session per player account.
 - **The proxy addon and the OpenEco plugin must be updated together.** A proxy that sends
   tokenized flushes to an older backend gets no acknowledgement (the backend cannot parse the
-  request), so every switch is denied until the backend is updated. Updating the proxy first is
-  safe; updating only the backends is not.
+  tokenized request), so every switch is denied until the backend is updated. Newer backends
+  accept both legacy and tokenized flushes, so **update the backends first, then update the proxy**
+  — never update only the proxy before its backends.
 
 ## Command
 

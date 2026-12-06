@@ -221,6 +221,7 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
     public List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command,
                                       @NotNull String alias, @NotNull String[] args) {
         if (!(sender instanceof Player)) return List.of();
+        if (!sender.hasPermission("openeco.enhancements.exchange")) return List.of();
         if (!plugin.getConfig().getBoolean("exchange.enabled", false)) return List.of();
 
         if (args.length == 1) {

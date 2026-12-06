@@ -99,8 +99,19 @@ public final class StorageMigrator {
             FileConfiguration config,
             File dataFolder,
             String defaultCurrencyId) throws SQLException {
+        return openLocalTarget(config, dataFolder, defaultCurrencyId, DatabaseDialect.SQLITE);
+    }
+
+    public static JdbcAccountRepository openLocalTarget(
+            FileConfiguration config,
+            File dataFolder,
+            String defaultCurrencyId,
+            DatabaseDialect defaultLocalDialect) throws SQLException {
+        DatabaseDialect fallback = defaultLocalDialect != null && defaultLocalDialect.isLocal()
+                ? defaultLocalDialect
+                : DatabaseDialect.SQLITE;
         DatabaseDialect dialect = DatabaseDialect.fromConfig(
-                config.getString("storage.migration.target-type", "sqlite"));
+                config.getString("storage.migration.target-type", fallback.name().toLowerCase(Locale.ROOT)));
         if (!dialect.isLocal()) {
             throw new IllegalArgumentException("storage.migration.target-type must be sqlite or h2");
         }
@@ -112,7 +123,7 @@ public final class StorageMigrator {
     }
 
     public static StorageMigrationStats scan(JdbcAccountRepository repository) throws SQLException {
-        return new StorageMigrationStats(repository.countAccounts(), repository.countTransactions());
+        return new StorageMigrationStats(repository.countAllAccounts(), repository.countTransactions());
     }
 
     public static StorageMigrationReport migrate(
@@ -157,18 +168,21 @@ public final class StorageMigrator {
             return report;
         }
 
-        // Read the source before wiping the target. Clearing first meant that any failure while
-        // reading the source left the operator with an empty target and no copy to restore from.
-        List<AccountRecord> accounts = source.loadAll();
-        if (targetHasData) {
-            target.clearAllData();
-        }
+        // Stream source in bounded batches and defer clearing the target until the first batch
+        // from source is read cleanly, avoiding both large heap spikes and premature target wipes.
+        boolean[] targetCleared = { !targetHasData };
         try {
-            for (int offset = 0; offset < accounts.size(); offset += ACCOUNT_BATCH_SIZE) {
-                int end = Math.min(offset + ACCOUNT_BATCH_SIZE, accounts.size());
-                target.upsertBatch(accounts.subList(offset, end));
-                report.addAccountsCopied(end - offset);
-            }
+            source.loadBatches(ACCOUNT_BATCH_SIZE, batch -> {
+                if (batch.isEmpty()) {
+                    return;
+                }
+                if (!targetCleared[0]) {
+                    target.clearAllData();
+                    targetCleared[0] = true;
+                }
+                target.upsertBatch(batch);
+                report.addAccountsCopied(batch.size());
+            });
 
             JdbcAccountRepository.TransactionPageCursor txCursor = null;
             do {
@@ -178,17 +192,23 @@ public final class StorageMigrator {
                 if (batch.isEmpty()) {
                     break;
                 }
+                if (!targetCleared[0]) {
+                    target.clearAllData();
+                    targetCleared[0] = true;
+                }
                 target.insertTransactionsBatch(batch);
                 report.addTransactionsCopied(batch.size());
                 txCursor = page.nextCursor();
             } while (txCursor != null);
         } catch (SQLException | RuntimeException error) {
-            // A half-migrated target is more dangerous than an empty one: missing accounts read
-            // as zero. Clear it best-effort so the operator can safely re-run the migration.
-            try {
-                target.clearAllData();
-            } catch (SQLException cleanupFailure) {
-                error.addSuppressed(cleanupFailure);
+            if (targetCleared[0]) {
+                // A half-migrated target is more dangerous than an empty one: missing accounts read
+                // as zero. Clear it best-effort so the operator can safely re-run the migration.
+                try {
+                    target.clearAllData();
+                } catch (SQLException cleanupFailure) {
+                    error.addSuppressed(cleanupFailure);
+                }
             }
             throw error;
         }

@@ -231,9 +231,7 @@ public class EcoCommand implements TabExecutor {
             }
             var res = service.reset(target.getId(), currencyId, adminSource(sender));
             if (!res.transactionSuccess()) {
-                messages.sendOrDefault(sender, "eco-failed",
-                        "<red>Failed: <gray><reason>",
-                        Placeholder.unparsed("reason", res.errorMessage() != null ? res.errorMessage() : "Unknown error"));
+                sendGenericOperationFailure(sender, res);
                 return true;
             }
             messages.send(sender, "eco-reset",
@@ -293,15 +291,7 @@ public class EcoCommand implements TabExecutor {
                 EconomyOperationResponse res = service.deposit(target.getId(), currencyId, amount,
                         adminSource(sender));
                 if (!res.transactionSuccess()) {
-                    String limit = service.getFormattedMaxBalance(currencyId);
-                    if (limit != null && res.failureReason() == EconomyOperationResponse.FailureReason.BALANCE_LIMIT) {
-                        messages.send(sender, "eco-balance-limit",
-                                Placeholder.unparsed("player", target.getLastKnownName()),
-                                Placeholder.unparsed("limit", limit));
-                    } else {
-                        messages.send(sender, "eco-give-failed",
-                                Placeholder.unparsed("player", target.getLastKnownName()));
-                    }
+                    sendOperationFailure(sender, target.getLastKnownName(), currencyId, res, "eco-give-failed");
                     return true;
                 }
                 messages.send(sender, "eco-give",
@@ -313,8 +303,7 @@ public class EcoCommand implements TabExecutor {
                 EconomyOperationResponse res = service.withdraw(target.getId(), currencyId, amount,
                         adminSource(sender));
                 if (!res.transactionSuccess()) {
-                    messages.send(sender, "eco-take-failed",
-                            Placeholder.unparsed("player", target.getLastKnownName()));
+                    sendOperationFailure(sender, target.getLastKnownName(), currencyId, res, "eco-take-failed");
                     return true;
                 }
                 messages.send(sender, "eco-take",
@@ -326,15 +315,7 @@ public class EcoCommand implements TabExecutor {
                 EconomyOperationResponse res = service.set(target.getId(), currencyId, amount,
                         adminSource(sender));
                 if (!res.transactionSuccess()) {
-                    String limit = service.getFormattedMaxBalance(currencyId);
-                    if (limit != null && res.failureReason() == EconomyOperationResponse.FailureReason.BALANCE_LIMIT) {
-                        messages.send(sender, "eco-balance-limit",
-                                Placeholder.unparsed("player", target.getLastKnownName()),
-                                Placeholder.unparsed("limit", limit));
-                    } else {
-                        messages.send(sender, "eco-set-failed",
-                                Placeholder.unparsed("player", target.getLastKnownName()));
-                    }
+                    sendOperationFailure(sender, target.getLastKnownName(), currencyId, res, "eco-set-failed");
                     return true;
                 }
                 messages.send(sender, "eco-set",
@@ -343,6 +324,38 @@ public class EcoCommand implements TabExecutor {
             }
         }
         return true;
+    }
+
+    private void sendOperationFailure(CommandSender sender, String targetName, String currencyId,
+                                      EconomyOperationResponse res, String fallbackKey) {
+        switch (res.failureReason()) {
+            case FROZEN -> messages.send(sender, "account-frozen");
+            case ACCOUNT_NOT_FOUND -> messages.send(sender, "account-not-found",
+                    Placeholder.unparsed("player", targetName));
+            case UNKNOWN_CURRENCY -> messages.send(sender, "unknown-currency");
+            case BALANCE_LIMIT -> {
+                String limit = service.getFormattedMaxBalance(currencyId);
+                if (limit != null) {
+                    messages.send(sender, "eco-balance-limit",
+                            Placeholder.unparsed("player", targetName),
+                            Placeholder.unparsed("limit", limit));
+                } else {
+                    sendGenericOperationFailure(sender, res);
+                }
+            }
+            case CANCELLED, INVALID_AMOUNT -> sendGenericOperationFailure(sender, res);
+            case INSUFFICIENT_FUNDS, NONE -> messages.send(sender, fallbackKey,
+                    Placeholder.unparsed("player", targetName));
+        }
+    }
+
+    private void sendGenericOperationFailure(CommandSender sender, EconomyOperationResponse res) {
+        String reason = res.errorMessage() != null && !res.errorMessage().isBlank()
+                ? res.errorMessage()
+                : "Unknown error";
+        messages.sendOrDefault(sender, "eco-failed",
+                "<red>Failed: <gray><reason>",
+                Placeholder.unparsed("reason", reason));
     }
 
     public static boolean hasAnySubcommandPermission(CommandSender sender) {

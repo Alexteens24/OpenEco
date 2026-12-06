@@ -66,7 +66,7 @@ public final class VaultEconomyReader implements EconomySourceReader {
         List<ForeignAccount> accounts = new ArrayList<>();
         if (economy instanceof net.milkbowl.vault2.economy.Economy v2) {
             for (Map.Entry<UUID, String> entry : v2.getUUIDNameMap().entrySet()) {
-                BigDecimal balance = v2.getBalance("OpenEcoMigrator", entry.getKey());
+                BigDecimal balance = vaultUnlockedBalance(v2, entry.getKey());
                 accounts.add(new ForeignAccount(entry.getKey(), sanitizeName(entry.getValue()), balance));
             }
             return List.copyOf(accounts);
@@ -79,18 +79,30 @@ public final class VaultEconomyReader implements EconomySourceReader {
                             + " does not expose account listings; use a file/database source instead.");
         }
         for (String name : names) {
-            if (!economy.hasAccount(name)) {
-                continue;
-            }
-            @SuppressWarnings("deprecation")
-            double balance = economy.getBalance(name);
             UUID id = resolveUuid(economy, name);
             if (id == null) {
                 continue;
             }
-            accounts.add(new ForeignAccount(id, sanitizeName(name), BigDecimal.valueOf(balance)));
+            BigDecimal balance = legacyBalance(economy, name);
+            if (balance == null) {
+                continue;
+            }
+            accounts.add(new ForeignAccount(id, sanitizeName(name), balance));
         }
         return List.copyOf(accounts);
+    }
+
+    @SuppressWarnings("deprecation") // VaultUnlocked 2.20 deprecated getBalance(plugin, id) in favor of balance(...)
+    private static BigDecimal vaultUnlockedBalance(net.milkbowl.vault2.economy.Economy v2, UUID accountId) {
+        return v2.getBalance("OpenEcoMigrator", accountId);
+    }
+
+    @SuppressWarnings("deprecation") // Legacy Vault v1 fallback when VaultUnlocked is absent
+    private static BigDecimal legacyBalance(Economy economy, String name) {
+        if (!economy.hasAccount(name)) {
+            return null;
+        }
+        return BigDecimal.valueOf(economy.getBalance(name));
     }
 
     @SuppressWarnings("unchecked")
@@ -145,9 +157,6 @@ public final class VaultEconomyReader implements EconomySourceReader {
 
     private static String sanitizeName(String name) {
         String trimmed = name == null ? "unknown" : name.trim();
-        if (trimmed.length() > 16) {
-            return trimmed.substring(0, 16);
-        }
         return trimmed.isEmpty() ? "unknown" : trimmed;
     }
 }

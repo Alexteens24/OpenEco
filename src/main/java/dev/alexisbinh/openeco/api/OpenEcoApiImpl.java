@@ -475,7 +475,7 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
     public LeaderboardPage getTopAccounts(int page, int pageSize) {
         int validatedPage = requirePositive(page, "page");
         int validatedPageSize = requirePositive(pageSize, "pageSize");
-        int fromIndex = (validatedPage - 1) * validatedPageSize;
+        int fromIndex = pageOffset(validatedPage, validatedPageSize);
         LeaderboardView view = service.getLeaderboardPage(fromIndex, validatedPageSize);
         int total = view.totalEntries();
         int totalPages = total == 0 ? 0 : (int) Math.ceil(total / (double) validatedPageSize);
@@ -489,7 +489,7 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
         int validatedPage = requirePositive(page, "page");
         int validatedPageSize = requirePositive(pageSize, "pageSize");
         String validatedCurrencyId = requireKnownCurrency(currencyId);
-        int fromIndex = (validatedPage - 1) * validatedPageSize;
+        int fromIndex = pageOffset(validatedPage, validatedPageSize);
         LeaderboardView view = service.getLeaderboardPage(
                 validatedCurrencyId, fromIndex, validatedPageSize);
         int total = view.totalEntries();
@@ -497,6 +497,11 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
         List<AccountSnapshot> slice = view.entries().stream()
                 .map(this::toLeaderboardAccountSnapshot).flatMap(Optional::stream).toList();
         return new LeaderboardPage(validatedPage, validatedPageSize, total, totalPages, slice);
+    }
+
+    private static int pageOffset(int page, int pageSize) {
+        long raw = (long) Math.max(0, page - 1) * pageSize;
+        return raw >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) raw;
     }
 
     @Override
@@ -576,6 +581,11 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
     @Override
     public String format(BigDecimal amount, String currencyId) {
         return service.format(requireAmount(amount), requireKnownCurrency(currencyId));
+    }
+
+    @Override
+    public boolean isPersistableAmount(BigDecimal amount) {
+        return AmountBounds.fitsColumn(amount);
     }
 
     private BalanceChangeResult applyBalanceChange(UUID accountId, BigDecimal amount,

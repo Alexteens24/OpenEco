@@ -151,10 +151,10 @@ public class PlayerConnectionListener implements Listener {
         AccountService.PreparedLoginAccount prepared = loginPins.remove(uuid);
         if (prepared != null) prepared.close();
         service.markAccountOffline(uuid);
-        if (service.isCrossServerEnabled() || service.isLazyAccountModeEnabled()) {
-            plugin.getServer().getAsyncScheduler().runNow(plugin, task -> service.flushAccount(uuid));
-        }
         if (plugin != null) {
+            if (service.isCrossServerEnabled() || service.isLazyAccountModeEnabled()) {
+                plugin.getServer().getAsyncScheduler().runNow(plugin, task -> service.flushAccount(uuid));
+            }
             long quitAt = System.currentTimeMillis();
             plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
                 if (plugin.isEnabled()) service.recordLastSeen(uuid, quitAt);

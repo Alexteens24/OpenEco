@@ -169,6 +169,28 @@ class PayCommandConfirmTest {
                 .plainText().serialize(recorder.payConfirms.get(0).confirm().tooltip()));
     }
 
+    @Test
+    void invalidAmountResultRendersReasonPlaceholderWithoutRawTag() {
+        lenient().when(command.getName()).thenReturn("pay");
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("messages.invalid-amount", "<red>Invalid amount. <gray><reason>");
+        Messages withInvalid = new Messages(config);
+        when(service.getPayConfirmAbove()).thenReturn(new BigDecimal("100"));
+        when(service.pay(payerId, targetId, "openeco", new BigDecimal("0.001")))
+                .thenReturn(dev.alexisbinh.openeco.model.PayResult.invalidAmount());
+
+        UiRouter router = new UiRouter(Logger.getLogger("pay-confirm-test"),
+                new UiSettings(false, false), recorder);
+        new PayCommand(plugin, service, withInvalid, router)
+                .onCommand(payer, command, "pay", args("Steve", "0.001"));
+
+        org.mockito.ArgumentCaptor<Component> captor = org.mockito.ArgumentCaptor.forClass(Component.class);
+        verify(payer).sendMessage(captor.capture());
+        String rendered = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
+                .plainText().serialize(captor.getValue());
+        assertTrue(!rendered.contains("<reason>"), "rendered message must not contain literal <reason>: " + rendered);
+    }
+
     private void pay(String[] args, boolean dialogsEnabled) {
         UiRouter router = new UiRouter(Logger.getLogger("pay-confirm-test"),
                 new UiSettings(dialogsEnabled, true), recorder);

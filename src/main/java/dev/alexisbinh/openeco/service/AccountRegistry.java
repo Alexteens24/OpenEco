@@ -264,7 +264,9 @@ final class AccountRegistry {
         for (Map.Entry<UUID, Long> candidate : candidates) {
             boolean expired = now - candidate.getValue() >= expireAfterNanos;
             boolean oversized = accounts.size() > maximumSize;
-            if (!expired && !oversized) continue;
+            // Candidates are ordered oldest-first and map size only shrinks, so once one is fresh
+            // and size is within budget no remaining entry can need eviction.
+            if (!expired && !oversized) break;
             UUID id = candidate.getKey();
             if (onlineAccounts.contains(id) || hasActiveLease(id)) continue;
             AccountRecord record = accounts.get(id);

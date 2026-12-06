@@ -336,6 +336,22 @@ class ExchangeCommandTest {
         verify(api, never()).convertCurrency(any(), any(), any(), any(), any());
     }
 
+    @Test
+    void tabCompleteRequiresExchangePermission() {
+        config.set("exchange.enabled", true);
+        setUpBasicCurrencies();
+        when(api.getCurrencies()).thenReturn(List.of(
+                new CurrencyInfo("openeco", "coin", "coins", 2, BigDecimal.ZERO, null),
+                new CurrencyInfo("gems", "gem", "gems", 0, BigDecimal.ZERO, null)));
+
+        when(player.hasPermission("openeco.enhancements.exchange")).thenReturn(false);
+        assertEquals(List.of(), subject.onTabComplete(player, command, "exchange", new String[]{"10", ""}));
+
+        when(player.hasPermission("openeco.enhancements.exchange")).thenReturn(true);
+        assertEquals(List.of("openeco", "gems"),
+                subject.onTabComplete(player, command, "exchange", new String[]{"10", ""}));
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private void setUpBasicCurrencies() {

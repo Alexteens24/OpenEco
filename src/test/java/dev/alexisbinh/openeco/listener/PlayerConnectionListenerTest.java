@@ -266,6 +266,21 @@ class PlayerConnectionListenerTest {
         verify(prepared).close();
     }
 
+    @Test
+    void onQuitHandlesNullPluginGracefullyEvenWhenFlushModeIsEnabled() {
+        UUID accountId = UUID.randomUUID();
+        when(player.getUniqueId()).thenReturn(accountId);
+        org.bukkit.event.player.PlayerQuitEvent quitEvent = mock(org.bukkit.event.player.PlayerQuitEvent.class);
+        when(quitEvent.getPlayer()).thenReturn(player);
+
+        PlayerConnectionListener headless = new PlayerConnectionListener(
+                service, new Messages(testConfig()), Logger.getLogger("listener-test"), null);
+        headless.onQuit(quitEvent);
+
+        verify(service).markAccountOffline(accountId);
+        verify(service, never()).flushAccount(any());
+    }
+
     private static YamlConfiguration testConfig() {
         YamlConfiguration config = new YamlConfiguration();
         config.set("messages.account-sync-failed", "<red>sync failed");

@@ -68,23 +68,31 @@ final class TransactionHistoryService {
     }
 
     List<TransactionEntry> getTransactions(UUID playerId, int page, int pageSize) throws SQLException {
-        return repository.getTransactions(playerId, pageSize, (page - 1) * pageSize);
+        return repository.getTransactions(playerId, pageSize, pageOffset(page, pageSize));
     }
 
     List<TransactionEntry> getTransactions(UUID playerId, int page, int pageSize,
             String currencyId) throws SQLException {
-        return repository.getTransactions(playerId, pageSize, (page - 1) * pageSize, currencyId);
+        return repository.getTransactions(playerId, pageSize, pageOffset(page, pageSize), currencyId);
     }
 
     List<TransactionEntry> getTransactions(UUID playerId, int page, int pageSize,
             @Nullable TransactionType type, long fromMs, long toMs) throws SQLException {
-        return repository.getTransactions(playerId, pageSize, (page - 1) * pageSize, type, fromMs, toMs);
+        return repository.getTransactions(playerId, pageSize, pageOffset(page, pageSize), type, fromMs, toMs);
     }
 
     List<TransactionEntry> getTransactions(UUID playerId, int page, int pageSize,
             @Nullable TransactionType type, long fromMs, long toMs,
             String currencyId) throws SQLException {
-        return repository.getTransactions(playerId, pageSize, (page - 1) * pageSize, type, fromMs, toMs, currencyId);
+        return repository.getTransactions(playerId, pageSize, pageOffset(page, pageSize), type, fromMs, toMs, currencyId);
+    }
+
+    private static int pageOffset(int page, int pageSize) {
+        if (page <= 1 || pageSize <= 0) {
+            return 0;
+        }
+        long raw = (long) (page - 1) * pageSize;
+        return raw >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) raw;
     }
 
     int countTransactions(UUID playerId) throws SQLException {

@@ -113,7 +113,7 @@ After a restore, verify `/balance`, `/history`, `/baltop`, and any Vault or Plac
 - History entries are created for balance changes and payments.
 - Deleting an account deletes that account's history.
 - `history.retention-days` can prune old rows in bounded background chunks.
-- Upgrading a large existing `transactions` table creates the `idx_tx_ts` timestamp index on first startup; expect a longer initial boot (several seconds to tens of seconds depending on history size and storage backend) during that first upgrade.
+- Upgrading a large existing `transactions` table creates the `idx_tx_ts` timestamp index on first startup, and upgrading an existing `account_balances` table backfills `normalized_currency_id` and creates `idx_account_balances_currency_balance`. Expect a longer initial boot (several seconds to tens of seconds depending on table sizes and storage backend) during that first upgrade.
 - SQLite file size may not shrink after deletes until a manual `VACUUM` during maintenance.
 
 ## Crash semantics
@@ -165,7 +165,8 @@ is ignored, so a late reply can never satisfy a newer flush.
 
 The proxy addon must be updated alongside the core plugin. An older backend cannot parse the
 tokenized flush request at all, so it never acknowledges and every switch is denied (fail-closed)
-until that backend is updated. Update the proxy first, then the backends.
+until that backend is updated. Because newer backends accept both legacy and tokenized flushes,
+update all backends first and then update the proxy.
 
 ## Rollout advice
 

@@ -29,13 +29,6 @@ public enum DatabaseDialect {
         }
 
         @Override
-        public String balanceUpsertSql() {
-            return "INSERT INTO account_balances(account_id,currency_id,balance,updated_at) VALUES(?,?,?,?) "
-                 + "ON CONFLICT(account_id,currency_id) DO UPDATE SET "
-                 + "balance=excluded.balance, updated_at=excluded.updated_at";
-        }
-
-        @Override
         public String createNameIndexSql() {
             return "CREATE INDEX IF NOT EXISTS idx_accounts_name_lower ON accounts(LOWER(name))";
         }
@@ -50,11 +43,6 @@ public enum DatabaseDialect {
         @Override
         public String upsertSql() {
             return "MERGE INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system) KEY(id) VALUES(?,?,?,?,?,?,?,?)";
-        }
-
-        @Override
-        public String balanceUpsertSql() {
-            return "MERGE INTO account_balances(account_id,currency_id,balance,updated_at) KEY(account_id,currency_id) VALUES(?,?,?,?)";
         }
 
         @Override
@@ -80,17 +68,16 @@ public enum DatabaseDialect {
         }
 
         @Override
+        public String createBalanceLeaderboardIndexSql() {
+            return "CREATE INDEX idx_account_balances_currency_balance "
+                    + "ON account_balances(normalized_currency_id, balance DESC, account_id)";
+        }
+
+        @Override
         public String upsertSql() {
             return "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system) VALUES(?,?,?,?,?,?,?,?) AS new "
                  + "ON DUPLICATE KEY UPDATE "
                  + "name=new.name, normalized_name=new.normalized_name, balance=new.balance, updated_at=new.updated_at, frozen=new.frozen, is_system=new.is_system";
-        }
-
-        @Override
-        public String balanceUpsertSql() {
-            return "INSERT INTO account_balances(account_id,currency_id,balance,updated_at) VALUES(?,?,?,?) AS new "
-                 + "ON DUPLICATE KEY UPDATE "
-                 + "balance=new.balance, updated_at=new.updated_at";
         }
 
         @Override
@@ -113,13 +100,6 @@ public enum DatabaseDialect {
         }
 
         @Override
-        public String balanceUpsertSql() {
-            return "INSERT INTO account_balances(account_id,currency_id,balance,updated_at) VALUES(?,?,?,?) "
-                 + "ON DUPLICATE KEY UPDATE "
-                 + "balance=VALUES(balance), updated_at=VALUES(updated_at)";
-        }
-
-        @Override
         public String createNameIndexSql() {
             return "CREATE INDEX IF NOT EXISTS idx_accounts_name ON accounts(name)";
         }
@@ -134,21 +114,12 @@ public enum DatabaseDialect {
         }
 
         @Override
-        public String balanceUpsertSql() {
-            return "INSERT INTO account_balances(account_id,currency_id,balance,updated_at) VALUES(?,?,?,?) "
-                 + "ON CONFLICT(account_id,currency_id) DO UPDATE SET "
-                 + "balance=excluded.balance, updated_at=excluded.updated_at";
-        }
-
-        @Override
         public String createNameIndexSql() {
             return "CREATE INDEX IF NOT EXISTS idx_accounts_name_lower ON accounts(lower(name))";
         }
     };
 
     public abstract String upsertSql();
-
-    public abstract String balanceUpsertSql();
 
     public abstract String createNameIndexSql();
 
@@ -158,6 +129,11 @@ public enum DatabaseDialect {
 
     public String createTransactionTimestampIndexSql() {
         return "CREATE INDEX IF NOT EXISTS idx_tx_ts ON transactions(ts)";
+    }
+
+    public String createBalanceLeaderboardIndexSql() {
+        return "CREATE INDEX IF NOT EXISTS idx_account_balances_currency_balance "
+                + "ON account_balances(normalized_currency_id, balance DESC, account_id)";
     }
 
     public String insertSchemaMetaSql() {

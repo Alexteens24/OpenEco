@@ -41,7 +41,7 @@ import java.util.logging.Logger;
 
 /**
  * Owns account creation, rename, deletion, and treasury provisioning while
- * maintaining lock ordering ({@code flushLock -> persistenceLock -> accountIdentityLock -> record}).
+ * maintaining lock ordering ({@code flushLock -> lifecycleLock -> persistenceLock -> accountIdentityLock -> record}).
  */
 final class AccountLifecycleManager {
 
@@ -51,6 +51,7 @@ final class AccountLifecycleManager {
     private final EventDispatcher eventDispatcher;
     private final Logger log;
     private final Object flushLock;
+    private final Object lifecycleLock = new Object();
     private final Object persistenceLock;
     private final Object accountIdentityLock;
     private final AtomicLong accountIdentityVersion;
@@ -109,7 +110,9 @@ final class AccountLifecycleManager {
         boolean lazyMode = lazyAccountModeSupplier.getAsBoolean();
         AccountCreateEvent createdEvent;
 
-        synchronized (persistenceLock) {
+        // Serialize create/rename/delete on lifecycleLock so lazy JDBC uniqueness checks and
+        // insertAccount do not hold persistenceLock across storage I/O and stall flushes.
+        synchronized (lifecycleLock) {
             if (accountLoader.getOrLoadLiveRecord(id) != null) {
                 return AccountService.CreateAccountStatus.ALREADY_EXISTS;
             }
@@ -134,21 +137,28 @@ final class AccountLifecycleManager {
                     now,
                     systemAccount);
             record.markDirty();
-            synchronized (accountIdentityLock) {
-                if (lazyMode) {
-                    try {
-                        if (!repository.insertAccount(record.snapshot())) {
-                            return AccountService.CreateAccountStatus.NAME_IN_USE;
-                        }
-                        record.clearDirty();
-                    } catch (SQLException e) {
-                        throw new OpenEcoApiException("Failed to create account", e);
+            if (lazyMode) {
+                try {
+                    if (!repository.insertAccount(record.snapshot())) {
+                        return AccountService.CreateAccountStatus.NAME_IN_USE;
+                    }
+                    record.clearDirty();
+                } catch (SQLException e) {
+                    throw new OpenEcoApiException("Failed to create account", e);
+                }
+            }
+            synchronized (persistenceLock) {
+                synchronized (accountIdentityLock) {
+                    if (lazyMode && accountRegistry.getLiveRecord(id) != null) {
+                        // A concurrent cold reader loaded the row we just inserted; keep the live
+                        // instance so any concurrent in-memory updates on it are preserved.
+                        accountIdentityVersion.incrementAndGet();
+                    } else if (!accountRegistry.create(record)) {
+                        return AccountService.CreateAccountStatus.NAME_IN_USE;
+                    } else {
+                        accountIdentityVersion.incrementAndGet();
                     }
                 }
-                if (!accountRegistry.create(record)) {
-                    return AccountService.CreateAccountStatus.NAME_IN_USE;
-                }
-                accountIdentityVersion.incrementAndGet();
             }
             accountLoader.clearMissing(id, AccountRegistry.normalizeName(validatedName));
             leaderboardDirtyMarker.run();
@@ -231,7 +241,7 @@ final class AccountLifecycleManager {
         boolean lazyMode = lazyAccountModeSupplier.getAsBoolean();
         AccountRenameEvent event;
 
-        synchronized (persistenceLock) {
+        synchronized (lifecycleLock) {
             AccountRecord record = accountLoader.getOrLoadLiveRecord(id);
             if (record == null) {
                 return AccountService.RenameAccountStatus.NOT_FOUND;
@@ -264,9 +274,10 @@ final class AccountLifecycleManager {
         }
 
         // flushLock serializes rename + clearDirty against flushDirty(), preserving
-        // flushLock -> persistenceLock order just like deleteAccountDetailed().
+        // flushLock -> lifecycleLock -> persistenceLock order just like deleteAccountDetailed().
         synchronized (flushLock) {
-            synchronized (persistenceLock) {
+            synchronized (lifecycleLock) {
+                synchronized (persistenceLock) {
                 AccountRecord record = accountLoader.getOrLoadLiveRecord(id);
                 if (record == null) {
                     return AccountService.RenameAccountStatus.NOT_FOUND;
@@ -313,6 +324,7 @@ final class AccountLifecycleManager {
                 }
             }
         }
+        }
         eventDispatcher.dispatchNotification(new AccountRenamedEvent(id, event.getOldName(), validatedName));
         return AccountService.RenameAccountStatus.RENAMED;
     }
@@ -324,7 +336,7 @@ final class AccountLifecycleManager {
     private AccountService.DeleteAccountStatus deleteAccountDetailed(UUID id, boolean allowSystemAccount) {
         AccountDeleteEvent event;
 
-        synchronized (persistenceLock) {
+        synchronized (lifecycleLock) {
             AccountRecord record = accountLoader.getOrLoadLiveRecord(id);
             if (record == null) {
                 return AccountService.DeleteAccountStatus.NOT_FOUND;
@@ -350,7 +362,8 @@ final class AccountLifecycleManager {
         // snapshotted this record before it was removed could upsert the row after
         // repository.delete() and resurrect the deleted account.
         synchronized (flushLock) {
-            synchronized (persistenceLock) {
+            synchronized (lifecycleLock) {
+                synchronized (persistenceLock) {
                 AccountRecord record = accountLoader.getOrLoadLiveRecord(id);
                 if (record == null) {
                     return AccountService.DeleteAccountStatus.NOT_FOUND;
@@ -387,6 +400,7 @@ final class AccountLifecycleManager {
                 }
                 leaderboardDirtyMarker.run();
             }
+        }
         }
         // Dispatched outside persistenceLock: an off-main dispatch blocks for the primary
         // thread, and holding the lock while doing so can stall every login and account

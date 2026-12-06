@@ -118,4 +118,43 @@ class MigrationEngineIntegrationTest {
             repository.close();
         }
     }
+
+    @Test
+    void dryRunWithOverwriteCountsExistingAccountsAsUpdatedAndClampsOverlongNamesCleanly() throws Exception {
+        UUID existingId = UUID.randomUUID();
+        UUID longNameId = UUID.randomUUID();
+        Path plugins = tempDir.resolve("plugins-overwrite");
+        MigrationTestSupport.createEssentialsUser(plugins, existingId, "Existing", "100.00");
+        MigrationTestSupport.createEssentialsUser(plugins, longNameId, "ABCDEFGHIJKLMNO😀XYZ", "25.00");
+
+        JdbcAccountRepository repository = new JdbcAccountRepository(
+                DatabaseDialect.H2, tempDir.resolve("openeco-overwrite").toString(), "economy");
+        try {
+            AccountService service = MigrationTestSupport.newOpenEcoService(repository);
+            service.loadAll();
+            OpenEcoApi api = new OpenEcoApiImpl(service);
+            assertTrue(api.createAccount(existingId, "Existing").isSuccess());
+
+            MigrationEngine engine = new MigrationEngine(
+                    api,
+                    MigrationTestSupport.context(plugins),
+                    "openeco");
+
+            MigrationReport preview = engine.migrate(MigrationSource.ESSENTIALS, true, true);
+            assertEquals(2, preview.scanned());
+            assertEquals(1, preview.updated(), "dry-run --overwrite must count existing accounts as updated");
+            assertEquals(1, preview.created());
+            assertEquals(1, preview.errors().size(), "reader must preserve >16-char name so MigrationEngine reports truncation");
+
+            MigrationReport actual = engine.migrate(MigrationSource.ESSENTIALS, false, true);
+            assertEquals(preview.updated(), actual.updated());
+            assertEquals(preview.created(), actual.created());
+            assertEquals(0, actual.failed());
+            assertEquals(0, new BigDecimal("100.00").compareTo(api.getBalance(existingId)));
+
+            service.shutdown();
+        } finally {
+            repository.close();
+        }
+    }
 }

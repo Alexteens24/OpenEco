@@ -31,6 +31,7 @@ import java.sql.*;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -125,10 +126,11 @@ public class JdbcAccountRepository implements AccountRepository {
                         dialect.createNameIndexSql());
                 stmt.execute("""
                     CREATE TABLE IF NOT EXISTS account_balances (
-                        account_id  VARCHAR(36)   NOT NULL,
-                        currency_id VARCHAR(32)   NOT NULL,
-                        balance     DECIMAL(30,8) NOT NULL DEFAULT 0,
-                        updated_at  BIGINT        NOT NULL,
+                        account_id             VARCHAR(36)   NOT NULL,
+                        currency_id            VARCHAR(32)   NOT NULL,
+                        normalized_currency_id VARCHAR(32),
+                        balance                DECIMAL(30,8) NOT NULL DEFAULT 0,
+                        updated_at             BIGINT        NOT NULL,
                         PRIMARY KEY (account_id, currency_id)
                     )
                     """);
@@ -159,6 +161,7 @@ public class JdbcAccountRepository implements AccountRepository {
                 ensureColumn(conn, stmt, "accounts", "is_system", "BOOLEAN NOT NULL DEFAULT FALSE");
                 ensureColumn(conn, stmt, "accounts", "last_seen", "BIGINT");
                 ensureColumn(conn, stmt, "accounts", "normalized_name", "VARCHAR(16)");
+                ensureColumn(conn, stmt, "account_balances", "normalized_currency_id", "VARCHAR(32)");
                 if (!indexExists(conn, "accounts", "ux_accounts_normalized_name")) {
                     stmt.executeUpdate("UPDATE accounts SET normalized_name=LOWER(TRIM(name)) "
                             + "WHERE normalized_name IS NULL OR normalized_name=''");
@@ -175,6 +178,13 @@ public class JdbcAccountRepository implements AccountRepository {
                     backfillTransactionCurrencies(conn);
                     recordSchemaMarker(conn, "backfill_v1", "1");
                 }
+                if (!hasSchemaMarker(conn, "backfill_v2")) {
+                    stmt.executeUpdate("UPDATE account_balances SET normalized_currency_id=LOWER(TRIM(currency_id)) "
+                            + "WHERE normalized_currency_id IS NULL OR normalized_currency_id=''");
+                    recordSchemaMarker(conn, "backfill_v2", "1");
+                }
+                createIndexIfMissing(conn, stmt, "account_balances", "idx_account_balances_currency_balance",
+                        dialect.createBalanceLeaderboardIndexSql());
                 conn.commit();
             } catch (SQLException e) {
                 conn.rollback();
@@ -491,6 +501,15 @@ public class JdbcAccountRepository implements AccountRepository {
         }
     }
 
+    /** Counts every row in {@code accounts}, including system accounts copied during migration. */
+    public int countAllAccounts() throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM accounts");
+             ResultSet rs = ps.executeQuery()) {
+            return rs.next() ? rs.getInt(1) : 0;
+        }
+    }
+
     @Override
     public long loadLastSeen(UUID accountId) throws SQLException {
         try (Connection conn = dataSource.getConnection();
@@ -536,14 +555,15 @@ public class JdbcAccountRepository implements AccountRepository {
             try (PreparedStatement accountPs = conn.prepareStatement(
                     "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system) VALUES(?,?,?,?,?,?,?,?)");
                  PreparedStatement balancePs = conn.prepareStatement(
-                    "INSERT INTO account_balances(account_id,currency_id,balance,updated_at) VALUES(?,?,?,?)")) {
+                    "INSERT INTO account_balances(account_id,currency_id,normalized_currency_id,balance,updated_at) VALUES(?,?,?,?,?)")) {
                 bindAccount(accountPs, record);
                 accountPs.executeUpdate();
                 for (Map.Entry<String, BigDecimal> entry : record.getBalancesSnapshot().entrySet()) {
                     balancePs.setString(1, record.getId().toString());
                     balancePs.setString(2, entry.getKey());
-                    balancePs.setBigDecimal(3, entry.getValue());
-                    balancePs.setLong(4, record.getUpdatedAt());
+                    balancePs.setString(3, normalizeCurrencyLookupKey(entry.getKey()));
+                    balancePs.setBigDecimal(4, entry.getValue());
+                    balancePs.setLong(5, record.getUpdatedAt());
                     balancePs.addBatch();
                 }
                 balancePs.executeBatch();
@@ -582,20 +602,23 @@ public class JdbcAccountRepository implements AccountRepository {
         }
     }
 
+    private static final String NORMALIZED_CURRENCY_BALANCES_JOIN = "LEFT JOIN ("
+            + "SELECT account_id,balance FROM ("
+            + "SELECT account_id,balance,ROW_NUMBER() OVER ("
+            + "PARTITION BY account_id,normalized_currency_id ORDER BY updated_at DESC,currency_id"
+            + ") AS currency_position FROM account_balances WHERE normalized_currency_id=?"
+            + ") currency_balances WHERE currency_position=1"
+            + ") b ON b.account_id=a.id ";
+
     @Override
     public LeaderboardView loadLeaderboardPage(String currencyId, int offset, int limit,
                                                LeaderboardExclusions exclusions) throws SQLException {
         int safeOffset = Math.max(0, offset);
         int safeLimit = Math.max(0, limit);
         List<LeaderboardEntry> entries = new ArrayList<>(safeLimit);
+        String normalizedCurrency = normalizeCurrencyLookupKey(currencyId == null ? "" : currencyId);
         String sql = "SELECT a.id,a.name,COALESCE(b.balance,0) AS leaderboard_balance "
-                + "FROM accounts a LEFT JOIN ("
-                + "SELECT account_id,balance FROM ("
-                + "SELECT account_id,balance,ROW_NUMBER() OVER ("
-                + "PARTITION BY account_id,LOWER(currency_id) ORDER BY updated_at DESC,currency_id"
-                + ") AS currency_position FROM account_balances WHERE LOWER(currency_id)=LOWER(?)"
-                + ") currency_balances WHERE currency_position=1"
-                + ") b ON b.account_id=a.id "
+                + "FROM accounts a " + NORMALIZED_CURRENCY_BALANCES_JOIN
                 + "WHERE a.is_system=FALSE" + exclusionClause(exclusions)
                 + " ORDER BY leaderboard_balance DESC,LOWER(a.name),a.id LIMIT ? OFFSET ?";
         try (Connection conn = dataSource.getConnection()) {
@@ -605,7 +628,7 @@ public class JdbcAccountRepository implements AccountRepository {
                 int total = countAccounts(conn, exclusions);
                 try (PreparedStatement ps = conn.prepareStatement(sql)) {
                     int index = 1;
-                    ps.setString(index++, currencyId);
+                    ps.setString(index++, normalizedCurrency);
                     index = bindExclusions(ps, index, exclusions);
                     ps.setInt(index++, safeLimit);
                     ps.setInt(index, safeOffset);
@@ -630,19 +653,15 @@ public class JdbcAccountRepository implements AccountRepository {
     @Override
     public int loadLeaderboardRank(String currencyId, UUID accountId,
                                    LeaderboardExclusions exclusions) throws SQLException {
+        String normalizedCurrency = normalizeCurrencyLookupKey(currencyId == null ? "" : currencyId);
         String sql = "SELECT ranked_position FROM ("
                 + "SELECT a.id,ROW_NUMBER() OVER (ORDER BY COALESCE(b.balance,0) DESC,LOWER(a.name),a.id) AS ranked_position "
-                + "FROM accounts a LEFT JOIN ("
-                + "SELECT account_id,balance FROM ("
-                + "SELECT account_id,balance,ROW_NUMBER() OVER ("
-                + "PARTITION BY account_id,LOWER(currency_id) ORDER BY updated_at DESC,currency_id"
-                + ") AS currency_position FROM account_balances WHERE LOWER(currency_id)=LOWER(?)"
-                + ") currency_balances WHERE currency_position=1"
-                + ") b ON b.account_id=a.id WHERE a.is_system=FALSE" + exclusionClause(exclusions)
+                + "FROM accounts a " + NORMALIZED_CURRENCY_BALANCES_JOIN
+                + "WHERE a.is_system=FALSE" + exclusionClause(exclusions)
                 + ") ranked WHERE id=?";
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             int index = 1;
-            ps.setString(index++, currencyId);
+            ps.setString(index++, normalizedCurrency);
             index = bindExclusions(ps, index, exclusions);
             ps.setString(index, accountId.toString());
             try (ResultSet rs = ps.executeQuery()) {
@@ -696,14 +715,20 @@ public class JdbcAccountRepository implements AccountRepository {
 
     @Override
     public void upsertBatch(Collection<AccountRecord> records) throws SQLException {
+        if (records.isEmpty()) {
+            return;
+        }
+        // Sort by account id so concurrent multi-row upserts acquire primary-key locks in one order.
+        List<AccountRecord> ordered = new ArrayList<>(records);
+        ordered.sort(Comparator.comparing(AccountRecord::getId));
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try (PreparedStatement accountPs = conn.prepareStatement(dialect.upsertSql());
                  PreparedStatement deleteBalancesPs = conn.prepareStatement(
                          "DELETE FROM account_balances WHERE account_id=?");
                  PreparedStatement insertBalancePs = conn.prepareStatement(
-                         "INSERT INTO account_balances(account_id,currency_id,balance,updated_at) VALUES(?,?,?,?)")) {
-                for (AccountRecord r : records) {
+                         "INSERT INTO account_balances(account_id,currency_id,normalized_currency_id,balance,updated_at) VALUES(?,?,?,?,?)")) {
+                for (AccountRecord r : ordered) {
                     bindAccount(accountPs, r);
                     accountPs.addBatch();
 
@@ -714,12 +739,13 @@ public class JdbcAccountRepository implements AccountRepository {
                 accountPs.executeBatch();
                 deleteBalancesPs.executeBatch();
 
-                for (AccountRecord r : records) {
+                for (AccountRecord r : ordered) {
                     for (Map.Entry<String, BigDecimal> balanceEntry : r.getBalancesSnapshot().entrySet()) {
                         insertBalancePs.setString(1, r.getId().toString());
                         insertBalancePs.setString(2, balanceEntry.getKey());
-                        insertBalancePs.setBigDecimal(3, balanceEntry.getValue());
-                        insertBalancePs.setLong(4, r.getUpdatedAt());
+                        insertBalancePs.setString(3, normalizeCurrencyLookupKey(balanceEntry.getKey()));
+                        insertBalancePs.setBigDecimal(4, balanceEntry.getValue());
+                        insertBalancePs.setLong(5, r.getUpdatedAt());
                         insertBalancePs.addBatch();
                     }
                 }
@@ -1071,13 +1097,14 @@ public class JdbcAccountRepository implements AccountRepository {
 
     private void backfillDefaultBalances(Connection conn) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
-                INSERT INTO account_balances(account_id, currency_id, balance, updated_at)
-                SELECT a.id, ?, a.balance, a.updated_at
+                INSERT INTO account_balances(account_id, currency_id, normalized_currency_id, balance, updated_at)
+                SELECT a.id, ?, ?, a.balance, a.updated_at
                 FROM accounts a
                 LEFT JOIN account_balances b ON b.account_id = a.id
                 WHERE b.account_id IS NULL
                 """)) {
             ps.setString(1, defaultCurrencyId);
+            ps.setString(2, normalizeCurrencyLookupKey(defaultCurrencyId));
             ps.executeUpdate();
         }
     }
