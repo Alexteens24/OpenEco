@@ -800,6 +800,23 @@ class EconomyOperationsTest {
         assertEquals(TransferCheckResult.Status.FROZEN, result.status());
     }
 
+    @Test
+    void operationsRejectAmountsOrResultingBalancesBeyondStorageColumnCapacity() {
+        BigDecimal unpersistable = new BigDecimal("1E+30");
+        BigDecimal nearMax = new BigDecimal("9999999999999999999999.00");
+
+        assertEquals(BalanceCheckResult.Status.INVALID_AMOUNT, ops.canDeposit(aliceId, unpersistable).status());
+        assertEquals(EconomyOperationResponse.FailureReason.INVALID_AMOUNT, ops.deposit(aliceId, unpersistable).failureReason());
+        assertEquals(EconomyOperationResponse.FailureReason.INVALID_AMOUNT, ops.withdraw(aliceId, unpersistable).failureReason());
+        assertEquals(EconomyOperationResponse.FailureReason.BALANCE_LIMIT, ops.set(aliceId, unpersistable).failureReason());
+        assertEquals(DirectTransferResult.Status.INVALID_AMOUNT, ops.directTransfer(aliceId, bobId, unpersistable).status());
+        assertEquals(PayResult.Status.INVALID_AMOUNT, ops.pay(aliceId, bobId, unpersistable).getStatus());
+
+        assertTrue(ops.set(aliceId, nearMax).transactionSuccess());
+        assertEquals(BalanceCheckResult.Status.BALANCE_LIMIT, ops.canDeposit(aliceId, new BigDecimal("10.00")).status());
+        assertEquals(EconomyOperationResponse.FailureReason.BALANCE_LIMIT, ops.deposit(aliceId, new BigDecimal("10.00")).failureReason());
+    }
+
     // ── helpers ───────────────────────────────────────────────────────────────
 
     private EconomyOperations buildOps(Consumer<Event> listener) {

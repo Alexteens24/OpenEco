@@ -756,4 +756,155 @@ class JdbcAccountRepositoryIntegrationTest {
             repository.close();
         }
     }
+
+    @Test
+    void schemaBackfillUsesSetBasedInsertAndDoesNotRescanOnSubsequentStartups() throws Exception {
+        String filename = "startup-backfill-set-based-test";
+        try (Connection connection = DriverManager.getConnection(DatabaseDialect.H2.getJdbcUrl(tempDir.toString(), filename));
+             Statement stmt = connection.createStatement()) {
+            stmt.execute("""
+                CREATE TABLE accounts (
+                    id         VARCHAR(36)   NOT NULL PRIMARY KEY,
+                    name       VARCHAR(16)   NOT NULL,
+                    balance    DECIMAL(30,8) NOT NULL DEFAULT 0,
+                    created_at BIGINT        NOT NULL,
+                    updated_at BIGINT        NOT NULL
+                )
+                """);
+            stmt.execute("""
+                CREATE TABLE transactions (
+                    type           VARCHAR(16)   NOT NULL,
+                    counterpart_id VARCHAR(36),
+                    target_id      VARCHAR(36)   NOT NULL,
+                    amount         DECIMAL(30,8) NOT NULL,
+                    balance_before DECIMAL(30,8) NOT NULL,
+                    balance_after  DECIMAL(30,8) NOT NULL,
+                    ts             BIGINT        NOT NULL
+                )
+                """);
+            for (int i = 0; i < 20; i++) {
+                UUID id = UUID.randomUUID();
+                stmt.execute("INSERT INTO accounts(id,name,balance,created_at,updated_at) VALUES('"
+                        + id + "','Player" + i + "',10.00,100,200)");
+                stmt.execute("INSERT INTO transactions(type,counterpart_id,target_id,amount,balance_before,balance_after,ts) VALUES('GIVE',NULL,'"
+                        + id + "',10.00,0.00,10.00,300)");
+            }
+        }
+
+        List<String> firstStartupSql = new java.util.concurrent.CopyOnWriteArrayList<>();
+        JdbcAccountRepository firstRepo = new JdbcAccountRepository(
+                recordingH2DataSource(filename, firstStartupSql), DatabaseDialect.H2, "openeco");
+        try {
+            assertEquals(20, firstRepo.loadAll().size());
+            long perAccountBalanceLookups = firstStartupSql.stream()
+                    .filter(sql -> sql.contains("SELECT 1 FROM account_balances"))
+                    .count();
+            assertEquals(0L, perAccountBalanceLookups,
+                    "Initial backfill must not perform N+1 SELECT 1 queries per account: " + firstStartupSql);
+        } finally {
+            firstRepo.close();
+        }
+
+        List<String> secondStartupSql = new java.util.concurrent.CopyOnWriteArrayList<>();
+        JdbcAccountRepository secondRepo = new JdbcAccountRepository(
+                recordingH2DataSource(filename, secondStartupSql), DatabaseDialect.H2, "openeco");
+        try {
+            assertTrue(secondStartupSql.stream().noneMatch(sql -> sql.contains("INSERT INTO account_balances")),
+                    "Subsequent startups must not re-run account_balances backfill: " + secondStartupSql);
+            assertTrue(secondStartupSql.stream().noneMatch(sql -> sql.contains("UPDATE transactions SET currency_id")),
+                    "Subsequent startups must not re-scan transactions table: " + secondStartupSql);
+            assertTrue(secondStartupSql.stream().noneMatch(sql -> sql.contains("HAVING COUNT(*) > 1")),
+                    "Subsequent startups must not re-run duplicate normalized_name scan when unique index exists: " + secondStartupSql);
+        } finally {
+            secondRepo.close();
+        }
+    }
+
+    @Test
+    void createsTransactionTimestampIndexAndPrunesInBoundedBatches() throws Exception {
+        for (DatabaseDialect dialect : List.of(DatabaseDialect.SQLITE, DatabaseDialect.H2)) {
+            String filename = "tx-ts-index-prune-" + dialect.name().toLowerCase()
+                    + (dialect == DatabaseDialect.SQLITE ? ".db" : "");
+            JdbcAccountRepository repository = new JdbcAccountRepository(dialect, tempDir.toString(), filename);
+            try {
+                try (Connection conn = DriverManager.getConnection(dialect.getJdbcUrl(tempDir.toString(), filename))) {
+                    java.sql.DatabaseMetaData meta = conn.getMetaData();
+                    boolean foundIndex = false;
+                    for (String tableName : List.of("transactions", "TRANSACTIONS")) {
+                        try (ResultSet rs = meta.getIndexInfo(null, null, tableName, false, false)) {
+                            while (rs.next()) {
+                                String indexName = rs.getString("INDEX_NAME");
+                                if ("idx_tx_ts".equalsIgnoreCase(indexName)) {
+                                    foundIndex = true;
+                                }
+                            }
+                        }
+                    }
+                    assertTrue(foundIndex, "Expected idx_tx_ts on transactions for " + dialect);
+                }
+
+                UUID accountId = UUID.randomUUID();
+                repository.upsertBatch(List.of(new AccountRecord(accountId, "Alice", BigDecimal.TEN, 1L, 1L)));
+                for (int i = 0; i < 15; i++) {
+                    repository.insertTransaction(new TransactionEntry(
+                            TransactionType.GIVE, null, accountId, BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.ONE,
+                            100L + i, null, null, "openeco"));
+                }
+                for (int i = 0; i < 3; i++) {
+                    repository.insertTransaction(new TransactionEntry(
+                            TransactionType.GIVE, null, accountId, BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.ONE,
+                            2_000L + i, null, null, "openeco"));
+                }
+
+                int firstChunk = repository.pruneTransactionsBatch(1_000L, 6);
+                assertTrue(firstChunk >= 6 && firstChunk < 15,
+                        "Expected bounded batch prune (~6 rows), deleted " + firstChunk + " on " + dialect);
+
+                int remainingTotal = repository.pruneTransactions(1_000L);
+                assertEquals(15 - firstChunk, remainingTotal, dialect.name());
+                assertEquals(3, repository.countTransactions(accountId), dialect.name());
+            } finally {
+                repository.close();
+            }
+        }
+    }
+
+    private com.zaxxer.hikari.HikariDataSource recordingH2DataSource(String filename, List<String> executedSql) {
+        com.zaxxer.hikari.HikariConfig cfg = new com.zaxxer.hikari.HikariConfig();
+        cfg.setJdbcUrl(DatabaseDialect.H2.getJdbcUrl(tempDir.toString(), filename));
+        cfg.setMaximumPoolSize(1);
+        cfg.setMinimumIdle(1);
+        return new com.zaxxer.hikari.HikariDataSource(cfg) {
+            @Override
+            public Connection getConnection() throws SQLException {
+                Connection delegate = super.getConnection();
+                return (Connection) java.lang.reflect.Proxy.newProxyInstance(
+                        Connection.class.getClassLoader(),
+                        new Class<?>[]{Connection.class},
+                        (proxy, method, args) -> {
+                            if ("prepareStatement".equals(method.getName()) && args != null && args.length > 0
+                                    && args[0] instanceof String sql) {
+                                executedSql.add(sql);
+                            } else if ("createStatement".equals(method.getName())) {
+                                Statement realStmt = (Statement) method.invoke(delegate, args);
+                                return java.lang.reflect.Proxy.newProxyInstance(
+                                        Statement.class.getClassLoader(),
+                                        new Class<?>[]{Statement.class},
+                                        (stmtProxy, stmtMethod, stmtArgs) -> {
+                                            if (stmtArgs != null && stmtArgs.length > 0 && stmtArgs[0] instanceof String sql
+                                                    && stmtMethod.getName().startsWith("execute")) {
+                                                executedSql.add(sql);
+                                            }
+                                            return stmtMethod.invoke(realStmt, stmtArgs);
+                                        });
+                            }
+                            try {
+                                return method.invoke(delegate, args);
+                            } catch (java.lang.reflect.InvocationTargetException e) {
+                                throw e.getCause();
+                            }
+                        });
+            }
+        };
+    }
 }

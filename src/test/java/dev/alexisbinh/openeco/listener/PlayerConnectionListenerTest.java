@@ -17,6 +17,8 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.Server;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -40,6 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.logging.Logger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -233,9 +236,41 @@ class PlayerConnectionListenerTest {
         }
     }
 
+    @Test
+    void preLoginUsesHighestPriorityAndSkipsAlreadyDisallowedLogin() throws Exception {
+        EventHandler annotation = PlayerConnectionListener.class
+                .getMethod("onPreLogin", AsyncPlayerPreLoginEvent.class)
+                .getAnnotation(EventHandler.class);
+        assertEquals(EventPriority.HIGHEST, annotation.priority());
+
+        when(preLoginEvent.getLoginResult()).thenReturn(AsyncPlayerPreLoginEvent.Result.KICK_BANNED);
+
+        listener.onPreLogin(preLoginEvent);
+
+        verify(service, never()).prepareLoginAccount(any(), any());
+    }
+
+    @Test
+    void preLoginMonitorReleasesPinWhenDisallowedByLaterPlugin() {
+        UUID accountId = UUID.randomUUID();
+        when(preLoginEvent.getUniqueId()).thenReturn(accountId);
+        when(preLoginEvent.getName()).thenReturn("Alice");
+        when(preLoginEvent.getLoginResult()).thenReturn(AsyncPlayerPreLoginEvent.Result.ALLOWED);
+        when(service.prepareLoginAccount(accountId, "Alice")).thenReturn(prepared);
+
+        listener.onPreLogin(preLoginEvent);
+
+        when(preLoginEvent.getLoginResult()).thenReturn(AsyncPlayerPreLoginEvent.Result.KICK_WHITELIST);
+        listener.onPreLoginMonitor(preLoginEvent);
+
+        verify(prepared).close();
+    }
+
     private static YamlConfiguration testConfig() {
         YamlConfiguration config = new YamlConfiguration();
         config.set("messages.account-sync-failed", "<red>sync failed");
+        config.set("messages.account-name-conflict",
+                "<red>Your economy account could not use the name <yellow><player><red> because it is already linked to another account.");
         config.set("messages.login-storage-error", "<red>storage unavailable");
         config.set("messages.offline-payments-header", "<gold>You received <count> payment(s):");
         config.set("messages.offline-payments-entry", "<gray>[<date>] <green>+<amount> <gray>from <player>");

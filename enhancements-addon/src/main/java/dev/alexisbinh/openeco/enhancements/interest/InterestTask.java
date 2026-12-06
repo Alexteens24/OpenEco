@@ -19,28 +19,42 @@ package dev.alexisbinh.openeco.enhancements.interest;
 import dev.alexisbinh.openeco.api.BalanceChangeResult;
 import dev.alexisbinh.openeco.api.CurrencyInfo;
 import dev.alexisbinh.openeco.api.OpenEcoApi;
+import org.bukkit.Server;
 import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.util.Map;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 
 /**
- * Iterates all accounts and credits interest based on the configured rate and interval.
+ * Iterates eligible accounts and credits interest based on the configured rate and interval.
  *
- * <p>Runs on Folia/Paper's async scheduler (the plugin schedules it there): iterating the
- * account map and reading balances can hit blocking JDBC reads in lazy mode, so it must never
- * run on the primary thread. Balance mutations marshal back to the primary thread inside the
- * API, so account locks are never acquired off-thread here.
+ * <p>Runs on Folia/Paper's async scheduler (the plugin schedules it there): iterating accounts
+ * and reading balances can hit blocking JDBC reads in lazy mode, so it must never run on the
+ * primary thread. Balance mutations marshal back to the primary thread inside the API, so multiple
+ * payouts run in bounded concurrent waves so deposits coalesce across ticks instead of serializing
+ * one account per tick.
  */
 public class InterestTask implements Runnable {
+
+    private static final int MAX_CONCURRENT_ACCOUNTS = 32;
 
     private final OpenEcoApi api;
     private final JavaPlugin plugin;
     private final Logger log;
+    private final AtomicBoolean cycleRunning = new AtomicBoolean();
 
     public InterestTask(OpenEcoApi api, JavaPlugin plugin) {
         this.api = api;
@@ -50,13 +64,32 @@ public class InterestTask implements Runnable {
 
     @Override
     public void run() {
-        runInterestCycle();
+        if (!cycleRunning.compareAndSet(false, true)) {
+            log.warning("[Interest] Skipping cycle because the previous interest cycle is still running.");
+            return;
+        }
+        try {
+            runInterestCycle();
+        } finally {
+            cycleRunning.set(false);
+        }
     }
 
     private void runInterestCycle() {
         FileConfiguration config = plugin.getConfig();
         double rate = config.getDouble("interest.rate", 5.0);
         long intervalSeconds = config.getLong("interest.interval-seconds", 3600);
+        if (!Double.isFinite(rate) || rate <= 0 || intervalSeconds <= 0) {
+            return;
+        }
+
+        double minBalanceRaw = config.getDouble("interest.min-balance", 0);
+        double maxPerIntervalRaw = config.getDouble("interest.max-per-interval", 0);
+        if (!Double.isFinite(minBalanceRaw) || !Double.isFinite(maxPerIntervalRaw)) {
+            log.warning("[Interest] Ignoring interest cycle due to non-finite threshold configuration.");
+            return;
+        }
+
         String configuredCurrencyId = config.getString("interest.currency");
         boolean explicitCurrency = configuredCurrencyId != null && !configuredCurrencyId.isBlank();
         String currencyId = explicitCurrency ? configuredCurrencyId : api.getRules().currency().id();
@@ -66,34 +99,83 @@ public class InterestTask implements Runnable {
             return;
         }
         int fractionalDigits = currency.fractionalDigits();
-        String source = config.getString("interest.source", "interest");
-        if (source != null && source.isBlank()) {
-            source = null;
-        }
-        BigDecimal minBalance = BigDecimal.valueOf(config.getDouble("interest.min-balance", 0))
+        String rawSource = config.getString("interest.source", "interest");
+        String source = (rawSource != null && rawSource.isBlank()) ? null : rawSource;
+        BigDecimal minBalance = BigDecimal.valueOf(minBalanceRaw)
             .setScale(fractionalDigits, RoundingMode.HALF_UP);
-        BigDecimal maxPerInterval = BigDecimal.valueOf(config.getDouble("interest.max-per-interval", 0))
+        BigDecimal maxPerInterval = BigDecimal.valueOf(maxPerIntervalRaw)
             .setScale(fractionalDigits, RoundingMode.HALF_UP);
-
-        if (rate <= 0 || intervalSeconds <= 0) return;
 
         // Factor = rate% / 100 / (seconds per year / interval)
         double secondsPerYear = 365.25 * 24 * 3600;
         BigDecimal factor = BigDecimal.valueOf(rate / 100.0 / (secondsPerYear / intervalSeconds));
 
-        int credited = 0;
-        int skipped = 0;
+        Collection<UUID> targetAccounts = resolveTargetAccounts(config.getBoolean("interest.online-only", false));
+        AtomicInteger credited = new AtomicInteger();
+        AtomicInteger skipped = new AtomicInteger();
 
-        Map<UUID, String> accounts = api.getUUIDNameMap();
-        for (UUID id : accounts.keySet()) {
-            try {
-                credited += processAccount(id, currencyId, factor, minBalance, maxPerInterval, fractionalDigits, source) ? 1 : 0;
-            } catch (Exception e) {
-                log.warning("[Interest] Error processing account " + id + ": " + e.getMessage());
-                skipped++;
+        if (targetAccounts.size() <= 1) {
+            for (UUID id : targetAccounts) {
+                processAccountSafe(id, currencyId, factor, minBalance, maxPerInterval, fractionalDigits, source, credited, skipped);
+            }
+        } else {
+            Semaphore concurrencyLimit = new Semaphore(MAX_CONCURRENT_ACCOUNTS);
+            try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                for (UUID id : targetAccounts) {
+                    concurrencyLimit.acquire();
+                    try {
+                        executor.submit(() -> {
+                            try {
+                                processAccountSafe(id, currencyId, factor, minBalance, maxPerInterval, fractionalDigits, source, credited, skipped);
+                            } finally {
+                                concurrencyLimit.release();
+                            }
+                        });
+                    } catch (RuntimeException submitFailure) {
+                        concurrencyLimit.release();
+                        throw submitFailure;
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log.warning("[Interest] Interrupted while waiting for interest payouts.");
             }
         }
-        log.info("[Interest] Cycle complete — credited: " + credited + ", skipped/error: " + skipped);
+        log.info("[Interest] Cycle complete — credited: " + credited.get() + ", skipped/error: " + skipped.get());
+    }
+
+    private Collection<UUID> resolveTargetAccounts(boolean onlineOnly) {
+        if (!onlineOnly) {
+            return api.getUUIDNameMap().keySet();
+        }
+        Server server = plugin.getServer();
+        if (server == null) {
+            return List.of();
+        }
+        Set<UUID> onlineIds = new LinkedHashSet<>();
+        for (Player player : server.getOnlinePlayers()) {
+            onlineIds.add(player.getUniqueId());
+        }
+        return onlineIds;
+    }
+
+    private void processAccountSafe(UUID id,
+                                    String currencyId,
+                                    BigDecimal factor,
+                                    BigDecimal minBalance,
+                                    BigDecimal maxPerInterval,
+                                    int fractionalDigits,
+                                    String source,
+                                    AtomicInteger credited,
+                                    AtomicInteger skipped) {
+        try {
+            if (processAccount(id, currencyId, factor, minBalance, maxPerInterval, fractionalDigits, source)) {
+                credited.incrementAndGet();
+            }
+        } catch (Exception e) {
+            log.warning("[Interest] Error processing account " + id + ": " + e.getMessage());
+            skipped.incrementAndGet();
+        }
     }
 
     private boolean processAccount(UUID id, String currencyId, BigDecimal factor, BigDecimal minBalance,

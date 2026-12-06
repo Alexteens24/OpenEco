@@ -210,16 +210,19 @@ public class OpenEcoPlugin extends JavaPlugin {
     private void registerCommands() {
         Map<String, CommandBridge> commands = new LinkedHashMap<>();
         commands.put("balance", new CommandBridge("balance",
-                new BalanceCommand(this, service, messages, uiRouter)));
+                new BalanceCommand(this, service, messages, uiRouter), "openeco.command.balance"));
         commands.put("baltop", new CommandBridge("baltop",
-                new BalTopCommand(this, service, messages, uiRouter)));
+                new BalTopCommand(this, service, messages, uiRouter), "openeco.command.baltop"));
         commands.put("pay", new CommandBridge("pay",
-                new PayCommand(this, service, messages, uiRouter)));
-        commands.put("eco", new CommandBridge("eco", new EcoCommand(service, this, messages)));
+                new PayCommand(this, service, messages, uiRouter), "openeco.command.pay"));
+        commands.put("eco", new CommandBridge("eco",
+                new EcoCommand(service, this, messages), EcoCommand::hasAnySubcommandPermission));
         commands.put("history", new CommandBridge("history",
-                new HistoryCommand(service, this, messages, uiRouter)));
-        commands.put("openecomigrate",
-                new CommandBridge("openecomigrate", new MigrateCommand(this, service, messages)));
+                new HistoryCommand(service, this, messages, uiRouter), "openeco.command.history"));
+        commands.put("openecomigrate", new CommandBridge("openecomigrate",
+                new MigrateCommand(this, service, messages),
+                sender -> sender.hasPermission("openeco.migrator.admin")
+                        || sender.hasPermission("openeco.command.storage")));
         getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event ->
                 CommandConfigurator.registerCommands(event.registrar(), getConfig(),
                         getPluginMeta().getName(), commands, getLogger()));

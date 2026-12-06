@@ -22,7 +22,9 @@ import dev.alexisbinh.openeco.api.EconomyRulesSnapshot;
 import dev.alexisbinh.openeco.api.OpenEcoApi;
 import dev.alexisbinh.openeco.api.TransactionKind;
 import dev.alexisbinh.openeco.api.TransactionMetadata;
+import org.bukkit.Server;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,6 +33,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -38,7 +42,9 @@ import java.util.logging.Logger;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -68,15 +74,15 @@ class InterestTaskTest {
 
         when(plugin.getConfig()).thenReturn(config);
         when(plugin.getLogger()).thenReturn(Logger.getLogger("interest-test"));
-        when(api.getRules()).thenReturn(new EconomyRulesSnapshot(
+        lenient().when(api.getRules()).thenReturn(new EconomyRulesSnapshot(
                 new CurrencyInfo("coins", "coin", "coins", 2, BigDecimal.ZERO, null),
                 0,
                 BigDecimal.ZERO,
                 null,
                 0,
                 0));
-        when(api.getUUIDNameMap()).thenReturn(Map.of(accountId, "Alice"));
-        when(api.getBalance(accountId, "coins")).thenReturn(new BigDecimal("100.00"));
+        lenient().when(api.getUUIDNameMap()).thenReturn(Map.of(accountId, "Alice"));
+        lenient().when(api.getBalance(accountId, "coins")).thenReturn(new BigDecimal("100.00"));
         lenient().when(api.deposit(eq(accountId), eq("coins"), eq(new BigDecimal("5.00")), eq("interest")))
                 .thenReturn(new BalanceChangeResult(
                         BalanceChangeResult.Status.SUCCESS,
@@ -117,5 +123,53 @@ class InterestTaskTest {
         task.run();
 
         verify(api).deposit(accountId, "coins", new BigDecimal("5.00"), null);
+    }
+
+    @Test
+    void onlineOnlyCreditsOnlinePlayersWithoutScanningAllAccounts() {
+        config.set("interest.online-only", true);
+        Server server = mock(Server.class);
+        Player onlinePlayer = mock(Player.class);
+        when(onlinePlayer.getUniqueId()).thenReturn(accountId);
+        doReturn(List.of(onlinePlayer)).when(server).getOnlinePlayers();
+        when(plugin.getServer()).thenReturn(server);
+
+        task.run();
+
+        verify(api, never()).getUUIDNameMap();
+        verify(api).deposit(accountId, "coins", new BigDecimal("5.00"), "interest");
+    }
+
+    @Test
+    void multiAccountCycleCreditsEveryAccountInConcurrentWaves() {
+        Map<UUID, String> manyAccounts = new LinkedHashMap<>();
+        for (int i = 0; i < 40; i++) {
+            UUID id = UUID.randomUUID();
+            manyAccounts.put(id, "Player" + i);
+            when(api.getBalance(id, "coins")).thenReturn(new BigDecimal("100.00"));
+            when(api.deposit(eq(id), eq("coins"), eq(new BigDecimal("5.00")), eq("interest")))
+                    .thenReturn(new BalanceChangeResult(
+                            BalanceChangeResult.Status.SUCCESS,
+                            new BigDecimal("5.00"),
+                            new BigDecimal("100.00"),
+                            new BigDecimal("105.00")));
+        }
+        when(api.getUUIDNameMap()).thenReturn(manyAccounts);
+
+        task.run();
+
+        for (UUID id : manyAccounts.keySet()) {
+            verify(api).deposit(id, "coins", new BigDecimal("5.00"), "interest");
+        }
+    }
+
+    @Test
+    void nonFiniteRateSkipsCycleWithoutThrowing() {
+        config.set("interest.rate", Double.NaN);
+
+        task.run();
+
+        verify(api, never()).getUUIDNameMap();
+        verify(api, never()).deposit(any(), any(), any(), any());
     }
 }

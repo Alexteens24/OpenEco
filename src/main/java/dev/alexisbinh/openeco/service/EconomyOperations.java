@@ -79,9 +79,10 @@ final class EconomyOperations {
             return new BalanceCheckResult(BalanceCheckResult.Status.UNKNOWN_CURRENCY, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
         }
 
-        BigDecimal scaled = scale(amount, currency);
-        if (scaled.compareTo(BigDecimal.ZERO) <= 0) {
-            return new BalanceCheckResult(BalanceCheckResult.Status.INVALID_AMOUNT, scaled, BigDecimal.ZERO, BigDecimal.ZERO);
+        BigDecimal scaled = scaleIfPersistable(amount, currency);
+        if (scaled == null || scaled.compareTo(BigDecimal.ZERO) <= 0) {
+            return new BalanceCheckResult(BalanceCheckResult.Status.INVALID_AMOUNT,
+                    scaledOrZero(scaled), BigDecimal.ZERO, BigDecimal.ZERO);
         }
 
         try (AccountLease lease = requireLease(id)) {
@@ -99,7 +100,7 @@ final class EconomyOperations {
                 }
 
                 BigDecimal newBalance = before.add(scaled);
-                if (currency.maxBalance() != null && newBalance.compareTo(currency.maxBalance()) > 0) {
+                if (exceedsBalanceLimit(newBalance, currency)) {
                     return new BalanceCheckResult(BalanceCheckResult.Status.BALANCE_LIMIT, scaled, before, before);
                 }
                 return new BalanceCheckResult(BalanceCheckResult.Status.ALLOWED, scaled, before, newBalance);
@@ -118,9 +119,10 @@ final class EconomyOperations {
             return new BalanceCheckResult(BalanceCheckResult.Status.UNKNOWN_CURRENCY, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
         }
 
-        BigDecimal scaled = scale(amount, currency);
-        if (scaled.compareTo(BigDecimal.ZERO) <= 0) {
-            return new BalanceCheckResult(BalanceCheckResult.Status.INVALID_AMOUNT, scaled, BigDecimal.ZERO, BigDecimal.ZERO);
+        BigDecimal scaled = scaleIfPersistable(amount, currency);
+        if (scaled == null || scaled.compareTo(BigDecimal.ZERO) <= 0) {
+            return new BalanceCheckResult(BalanceCheckResult.Status.INVALID_AMOUNT,
+                    scaledOrZero(scaled), BigDecimal.ZERO, BigDecimal.ZERO);
         }
 
         try (AccountLease lease = requireLease(id)) {
@@ -159,9 +161,10 @@ final class EconomyOperations {
             return failure(FailureReason.UNKNOWN_CURRENCY, BigDecimal.ZERO, BigDecimal.ZERO, "Unknown currency");
         }
 
-        BigDecimal scaled = scale(amount, currency);
-        if (scaled.compareTo(BigDecimal.ZERO) <= 0) {
-            return failure(FailureReason.INVALID_AMOUNT, scaled, BigDecimal.ZERO, "Amount must be positive");
+        BigDecimal scaled = scaleIfPersistable(amount, currency);
+        if (scaled == null || scaled.compareTo(BigDecimal.ZERO) <= 0) {
+            return failure(FailureReason.INVALID_AMOUNT, scaledOrZero(scaled), BigDecimal.ZERO,
+                    scaled == null ? "Amount exceeds storage limit" : "Amount must be positive");
         }
 
         try (AccountLease lease = requireLease(id)) {
@@ -184,7 +187,7 @@ final class EconomyOperations {
 
             previewBalance = before;
             BigDecimal newBalance = before.add(scaled);
-            if (currency.maxBalance() != null && newBalance.compareTo(currency.maxBalance()) > 0) {
+            if (exceedsBalanceLimit(newBalance, currency)) {
                 return failure(FailureReason.BALANCE_LIMIT, scaled, before, "Balance limit reached");
             }
 
@@ -207,7 +210,7 @@ final class EconomyOperations {
                 return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
             }
             BigDecimal newBalance = before.add(scaled);
-            if (currency.maxBalance() != null && newBalance.compareTo(currency.maxBalance()) > 0) {
+            if (exceedsBalanceLimit(newBalance, currency)) {
                 return failure(FailureReason.BALANCE_LIMIT, scaled, before, "Balance limit reached");
             }
 
@@ -238,9 +241,10 @@ final class EconomyOperations {
             return failure(FailureReason.UNKNOWN_CURRENCY, BigDecimal.ZERO, BigDecimal.ZERO, "Unknown currency");
         }
 
-        BigDecimal scaled = scale(amount, currency);
-        if (scaled.compareTo(BigDecimal.ZERO) <= 0) {
-            return failure(FailureReason.INVALID_AMOUNT, scaled, BigDecimal.ZERO, "Amount must be positive");
+        BigDecimal scaled = scaleIfPersistable(amount, currency);
+        if (scaled == null || scaled.compareTo(BigDecimal.ZERO) <= 0) {
+            return failure(FailureReason.INVALID_AMOUNT, scaledOrZero(scaled), BigDecimal.ZERO,
+                    scaled == null ? "Amount exceeds storage limit" : "Amount must be positive");
         }
 
         try (AccountLease lease = requireLease(id)) {
@@ -309,8 +313,9 @@ final class EconomyOperations {
     }
 
     EconomyOperationResponse set(UUID id, String currencyId, BigDecimal amount, String source) {
-        if (amount.compareTo(BigDecimal.ZERO) < 0) {
-            return failure(FailureReason.INVALID_AMOUNT, amount, BigDecimal.ZERO, "Amount cannot be negative");
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) < 0) {
+            return failure(FailureReason.INVALID_AMOUNT, amount != null ? amount : BigDecimal.ZERO,
+                    BigDecimal.ZERO, "Amount cannot be negative");
         }
 
         EconomyConfigSnapshot currentConfig = configSupplier.get();
@@ -319,13 +324,17 @@ final class EconomyOperations {
             return failure(FailureReason.UNKNOWN_CURRENCY, BigDecimal.ZERO, BigDecimal.ZERO, "Unknown currency");
         }
 
+        BigDecimal scaled = scaleIfPersistable(amount, currency);
+        if (scaled == null) {
+            return failure(FailureReason.BALANCE_LIMIT, BigDecimal.ZERO, BigDecimal.ZERO, "Balance limit reached");
+        }
+
         try (AccountLease lease = requireLease(id)) {
             if (lease == null) {
-                return failure(FailureReason.ACCOUNT_NOT_FOUND, amount, BigDecimal.ZERO, "Account not found");
+                return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
             }
             AccountRecord record = lease.record();
 
-            BigDecimal scaled = scale(amount, currency);
             BalanceChangeEvent event;
             BigDecimal previewBalance;
 
@@ -339,7 +348,7 @@ final class EconomyOperations {
             if (record.isFrozen()) {
                 return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
             }
-            if (currency.maxBalance() != null && scaled.compareTo(currency.maxBalance()) > 0) {
+            if (exceedsBalanceLimit(scaled, currency)) {
                 return failure(FailureReason.BALANCE_LIMIT, scaled, before, "Balance limit reached");
             }
 
@@ -361,7 +370,7 @@ final class EconomyOperations {
             if (record.isFrozen()) {
                 return failure(FailureReason.FROZEN, scaled, before, "Account is frozen");
             }
-            if (currency.maxBalance() != null && scaled.compareTo(currency.maxBalance()) > 0) {
+            if (exceedsBalanceLimit(scaled, currency)) {
                 return failure(FailureReason.BALANCE_LIMIT, scaled, before, "Balance limit reached");
             }
 
@@ -452,9 +461,9 @@ final class EconomyOperations {
             return new TransferCheckResult(TransferCheckResult.Status.UNKNOWN_CURRENCY, BigDecimal.ZERO);
         }
 
-        BigDecimal scaled = scale(rawAmount, currency);
-        if (scaled.compareTo(BigDecimal.ZERO) <= 0) {
-            return new TransferCheckResult(TransferCheckResult.Status.INVALID_AMOUNT, scaled);
+        BigDecimal scaled = scaleIfPersistable(rawAmount, currency);
+        if (scaled == null || scaled.compareTo(BigDecimal.ZERO) <= 0) {
+            return new TransferCheckResult(TransferCheckResult.Status.INVALID_AMOUNT, scaledOrZero(scaled));
         }
         if (fromId.equals(toId)) {
             return new TransferCheckResult(TransferCheckResult.Status.SELF_TRANSFER, scaled);
@@ -486,7 +495,7 @@ final class EconomyOperations {
                     return new TransferCheckResult(TransferCheckResult.Status.INSUFFICIENT_FUNDS, scaled);
                 }
                 BigDecimal toAfter = toRecord.getBalance(currency.id()).add(received);
-                if (currency.maxBalance() != null && toAfter.compareTo(currency.maxBalance()) > 0) {
+                if (exceedsBalanceLimit(toAfter, currency)) {
                     return new TransferCheckResult(TransferCheckResult.Status.BALANCE_LIMIT, scaled);
                 }
                 return new TransferCheckResult(TransferCheckResult.Status.ALLOWED, scaled);
@@ -512,11 +521,11 @@ final class EconomyOperations {
                     null);
         }
 
-        BigDecimal scaled = scale(rawAmount, currency);
-        if (scaled.compareTo(BigDecimal.ZERO) <= 0) {
+        BigDecimal scaled = scaleIfPersistable(rawAmount, currency);
+        if (scaled == null || scaled.compareTo(BigDecimal.ZERO) <= 0) {
             return new TransferPreviewResult(
                     TransferPreviewResult.Status.INVALID_AMOUNT,
-                    scaled,
+                    scaledOrZero(scaled),
                     BigDecimal.ZERO,
                     BigDecimal.ZERO,
                     0,
@@ -611,7 +620,7 @@ final class EconomyOperations {
                 }
 
                 BigDecimal toAfter = toRecord.getBalance(currency.id()).add(received);
-                if (currency.maxBalance() != null && toAfter.compareTo(currency.maxBalance()) > 0) {
+                if (exceedsBalanceLimit(toAfter, currency)) {
                     return new TransferPreviewResult(
                             TransferPreviewResult.Status.BALANCE_LIMIT,
                             scaled,
@@ -644,9 +653,11 @@ final class EconomyOperations {
             return DirectTransferResult.failure(DirectTransferResult.Status.UNKNOWN_CURRENCY, BigDecimal.ZERO, "Unknown currency");
         }
 
-        BigDecimal scaled = scale(rawAmount, currency);
-        if (scaled.compareTo(BigDecimal.ZERO) <= 0) {
-            return DirectTransferResult.failure(DirectTransferResult.Status.INVALID_AMOUNT, scaled, "Amount must be positive");
+        BigDecimal scaled = scaleIfPersistable(rawAmount, currency);
+        if (scaled == null || scaled.compareTo(BigDecimal.ZERO) <= 0) {
+            return DirectTransferResult.failure(DirectTransferResult.Status.INVALID_AMOUNT,
+                    scaledOrZero(scaled),
+                    scaled == null ? "Amount exceeds storage limit" : "Amount must be positive");
         }
         if (fromId.equals(toId)) {
             return DirectTransferResult.failure(DirectTransferResult.Status.SELF_TRANSFER, scaled, "Cannot transfer to self");
@@ -684,7 +695,7 @@ final class EconomyOperations {
 
                 BigDecimal toBefore = toRecord.getBalance(currency.id());
                 BigDecimal toAfter = toBefore.add(scaled);
-                if (currency.maxBalance() != null && toAfter.compareTo(currency.maxBalance()) > 0) {
+                if (exceedsBalanceLimit(toAfter, currency)) {
                     return DirectTransferResult.failure(DirectTransferResult.Status.BALANCE_LIMIT, scaled, "Balance limit reached");
                 }
 
@@ -713,7 +724,7 @@ final class EconomyOperations {
                 BigDecimal fromAfter = fromBefore.subtract(scaled);
                 toBefore = toRecord.getBalance(currency.id());
                 toAfter = toBefore.add(scaled);
-                if (currency.maxBalance() != null && toAfter.compareTo(currency.maxBalance()) > 0) {
+                if (exceedsBalanceLimit(toAfter, currency)) {
                     return DirectTransferResult.failure(DirectTransferResult.Status.BALANCE_LIMIT, scaled, "Balance limit reached");
                 }
 
@@ -749,8 +760,8 @@ final class EconomyOperations {
             return PayResult.unknownCurrency();
         }
 
-        BigDecimal scaled = scale(rawAmount, currency);
-        if (scaled.compareTo(BigDecimal.ZERO) <= 0) {
+        BigDecimal scaled = scaleIfPersistable(rawAmount, currency);
+        if (scaled == null || scaled.compareTo(BigDecimal.ZERO) <= 0) {
             return PayResult.invalidAmount();
         }
 
@@ -847,7 +858,7 @@ final class EconomyOperations {
                     BigDecimal toBefore = toRecord.getBalance(currency.id());
                     BigDecimal toAfter = toBefore.add(received);
 
-                    if (currency.maxBalance() != null && toAfter.compareTo(currency.maxBalance()) > 0) {
+                    if (exceedsBalanceLimit(toAfter, currency)) {
                         return PayResult.balanceLimit();
                     }
 
@@ -866,7 +877,7 @@ final class EconomyOperations {
                     if (tax.signum() > 0 && treasuryLive && !treasuryRecord.isFrozen()) {
                         BigDecimal treasuryBefore = treasuryRecord.getBalance(currency.id());
                         BigDecimal treasuryAfter = treasuryBefore.add(tax);
-                        if (currency.maxBalance() == null || treasuryAfter.compareTo(currency.maxBalance()) <= 0) {
+                        if (!exceedsBalanceLimit(treasuryAfter, currency)) {
                             treasuryRecord.setBalance(currency.id(), treasuryAfter);
                             transactionLogger.accept(new TransactionEntry(
                                     TransactionType.TAX,
@@ -993,6 +1004,23 @@ final class EconomyOperations {
         return amount.setScale(currency.fractionalDigits(), RoundingMode.HALF_UP);
     }
 
+    private static BigDecimal scaleIfPersistable(BigDecimal amount, CurrencyDefinition currency) {
+        if (!AmountBounds.fitsIntegerBudgetQuick(amount)) {
+            return null;
+        }
+        BigDecimal scaled = scale(amount, currency);
+        return AmountBounds.fitsColumn(scaled) ? scaled : null;
+    }
+
+    private static BigDecimal scaledOrZero(BigDecimal scaled) {
+        return scaled != null ? scaled : BigDecimal.ZERO;
+    }
+
+    private static boolean exceedsBalanceLimit(BigDecimal newBalance, CurrencyDefinition currency) {
+        return !AmountBounds.fitsColumn(newBalance)
+                || (currency.maxBalance() != null && newBalance.compareTo(currency.maxBalance()) > 0);
+    }
+
     private static EconomyOperationResponse success(BigDecimal amount, BigDecimal balance) {
         return new EconomyOperationResponse(amount, balance, EconomyOperationResponse.ResponseType.SUCCESS,
                 FailureReason.NONE, "");
@@ -1032,10 +1060,12 @@ final class EconomyOperations {
             return ExchangeResult.failed(ExchangeResult.Status.SAME_CURRENCY, BigDecimal.ZERO, BigDecimal.ZERO);
         }
 
-        BigDecimal debited = scale(rawDebited, from);
-        BigDecimal credited = scale(rawCredited, to);
-        if (debited.compareTo(BigDecimal.ZERO) <= 0 || credited.compareTo(BigDecimal.ZERO) <= 0) {
-            return ExchangeResult.failed(ExchangeResult.Status.INVALID_AMOUNT, debited, credited);
+        BigDecimal debited = scaleIfPersistable(rawDebited, from);
+        BigDecimal credited = scaleIfPersistable(rawCredited, to);
+        if (debited == null || credited == null
+                || debited.compareTo(BigDecimal.ZERO) <= 0 || credited.compareTo(BigDecimal.ZERO) <= 0) {
+            return ExchangeResult.failed(ExchangeResult.Status.INVALID_AMOUNT,
+                    scaledOrZero(debited), scaledOrZero(credited));
         }
 
         try (AccountLease lease = requireLease(id)) {
@@ -1089,7 +1119,7 @@ final class EconomyOperations {
                     return ExchangeResult.failed(ExchangeResult.Status.INSUFFICIENT_FUNDS, debited, credited);
                 }
                 BigDecimal toAfter = toBefore.add(credited);
-                if (to.maxBalance() != null && toAfter.compareTo(to.maxBalance()) > 0) {
+                if (exceedsBalanceLimit(toAfter, to)) {
                     return ExchangeResult.failed(ExchangeResult.Status.BALANCE_LIMIT, debited, credited);
                 }
 

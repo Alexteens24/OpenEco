@@ -75,6 +75,11 @@ public enum DatabaseDialect {
         }
 
         @Override
+        public String createTransactionTimestampIndexSql() {
+            return "CREATE INDEX idx_tx_ts ON transactions(ts)";
+        }
+
+        @Override
         public String upsertSql() {
             return "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system) VALUES(?,?,?,?,?,?,?,?) AS new "
                  + "ON DUPLICATE KEY UPDATE "
@@ -149,6 +154,19 @@ public enum DatabaseDialect {
 
     public String createTransactionIndexSql() {
         return "CREATE INDEX IF NOT EXISTS idx_tx_target_ts ON transactions(target_id, ts DESC)";
+    }
+
+    public String createTransactionTimestampIndexSql() {
+        return "CREATE INDEX IF NOT EXISTS idx_tx_ts ON transactions(ts)";
+    }
+
+    public String insertSchemaMetaSql() {
+        return switch (this) {
+            case H2 -> "MERGE INTO openeco_schema_meta(meta_key, meta_value) KEY(meta_key) VALUES(?, ?)";
+            case MYSQL, MARIADB -> "INSERT IGNORE INTO openeco_schema_meta(meta_key, meta_value) VALUES(?, ?)";
+            case SQLITE, POSTGRESQL ->
+                    "INSERT INTO openeco_schema_meta(meta_key, meta_value) VALUES(?, ?) ON CONFLICT(meta_key) DO NOTHING";
+        };
     }
 
     public String accountsNameIndexName() {

@@ -11,13 +11,13 @@ Permission: `openeco.migrator.admin` (default: op)
 **Economy plugin import** requires the **OpenEcoMigrator** addon. **Storage migration** is built into the core JAR.
 
 ::: warning Back up first
-Stop player traffic or use maintenance mode. Back up `plugins/OpenEco/` and any source plugin data before running migrations.
+Stop player traffic or use maintenance mode. Back up `plugins/openeco/` and any source plugin data before running migrations.
 :::
 
 ## Before you start
 
 1. Put the server in maintenance mode.
-2. Back up `plugins/OpenEco/` (and source plugin folders).
+2. Back up `plugins/openeco/` (and source plugin folders).
 3. Run `--scan`, then `--dry-run`, then the command without flags.
 4. Spot-check balances and `/history` for a few players before reopening.
 
@@ -26,7 +26,7 @@ Stop player traffic or use maintenance mode. Back up `plugins/OpenEco/` and any 
 Install **OpenEco** and **OpenEcoMigrator** together:
 
 ```bash
-./gradlew shadowJar :migrator-addon:shadowJar
+./gradlew shadowJar :migrator-addon:jar
 ```
 
 Copy both JARs into `plugins/`.
@@ -74,6 +74,7 @@ File: `plugins/OpenEcoMigrator/config.yml` — `target-currency` and optional `p
 - **Vault** only works when the source economy is still the active Vault provider.
 - Remote MySQL data for CMI / XConomy / LiteEco / TNE / PlayerPoints: copy the SQLite file locally first.
 - **TNE multi-currency** merges into one OpenEco currency (VIRTUAL holdings preferred).
+- **EssentialsX** userdata files with missing, blank, or unparseable `money` values are silently skipped instead of being imported as zero.
 - **PlayerPoints** legacy username-only rows are skipped.
 
 ## Storage backend migration

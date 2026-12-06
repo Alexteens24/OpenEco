@@ -38,7 +38,7 @@ Account state lives in memory for fast reads and writes. JDBC persistence handle
 1. Download `OpenEco-<version>.jar` from [Releases](https://github.com/Alexteens24/OpenEco/releases).
 2. Install Vault or VaultUnlocked in `plugins/`.
 3. Drop the JAR in `plugins/` and start the server once.
-4. Review `plugins/OpenEco/config.yml` and back up `plugins/OpenEco/`, then start the server again.
+4. Review `plugins/openeco/config.yml` and back up `plugins/openeco/`, then start the server again.
 5. Verify with `/balance`, `/baltop`, `/pay <player> 1`, and `/history`.
 
 For network mode and full setup details, see the [Installation guide](https://alexteens24.github.io/OpenEco/docs/installation).
@@ -79,7 +79,7 @@ Output: `build/libs/OpenEco-<version>.jar`
 To build every addon artifact:
 
 ```bash
-./gradlew shadowJar :migrator-addon:shadowJar :enhancements-addon:shadowJar :proxy-addon:shadowJar
+./gradlew shadowJar :migrator-addon:jar :enhancements-addon:jar :proxy-addon:jar
 ```
 
 ## Documentation

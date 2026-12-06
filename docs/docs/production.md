@@ -22,9 +22,9 @@ Use OpenEco when you want a single-server-first economy for Paper or Folia, with
 1. Install Java 21.
 2. Install Paper 1.20.5+ or Folia 1.21+.
 3. Install Vault or VaultUnlocked.
-4. Start once so `plugins/OpenEco/config.yml` is created.
+4. Start once so `plugins/openeco/config.yml` is created.
 5. Review storage, autosave, pay, history retention, and messages.
-6. Back up `plugins/OpenEco/`.
+6. Back up `plugins/openeco/`.
 7. Test one restart, one `/eco reload`, one `/pay`, and one Vault-dependent plugin.
 
 For network mode, also:
@@ -98,7 +98,7 @@ account-loading:
 Best method:
 
 1. Stop the server.
-2. Copy the full `plugins/OpenEco/` directory.
+2. Copy the full `plugins/openeco/` directory.
 
 If backing up SQLite while running, copy all of these together:
 
@@ -112,7 +112,8 @@ After a restore, verify `/balance`, `/history`, `/baltop`, and any Vault or Plac
 
 - History entries are created for balance changes and payments.
 - Deleting an account deletes that account's history.
-- `history.retention-days` can prune old rows.
+- `history.retention-days` can prune old rows in bounded background chunks.
+- Upgrading a large existing `transactions` table creates the `idx_tx_ts` timestamp index on first startup; expect a longer initial boot (several seconds to tens of seconds depending on history size and storage backend) during that first upgrade.
 - SQLite file size may not shrink after deletes until a manual `VACUUM` during maintenance.
 
 ## Crash semantics

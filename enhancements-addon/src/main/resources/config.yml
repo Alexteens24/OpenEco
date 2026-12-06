@@ -39,6 +39,10 @@ interest:
   # Transaction source tag written to history entries.
   source: "interest"
 
+  # Only credit interest to currently online players.
+  # Recommended on large servers in lazy storage mode to skip database scans for offline accounts.
+  online-only: false
+
 # ── Pay Limit ────────────────────────────────────────────────────────────────
 pay-limit:
   # Set to true to enforce a rolling-window pay limit per player.

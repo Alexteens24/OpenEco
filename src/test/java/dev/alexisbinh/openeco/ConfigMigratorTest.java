@@ -217,6 +217,55 @@ class ConfigMigratorTest {
         assertTrue(migrated.getBoolean("ui.chat.clickable-pagination"));
     }
 
+    @Test
+    void doesNotResurrectIntentionallyDeletedCurrenciesOrMessagesAcrossRestarts() {
+        YamlConfiguration defaults = loadBundledDefaultConfig();
+
+        // Simulate an already-installed / already-migrated config.yml
+        YamlConfiguration installed = loadBundledDefaultConfig();
+        installed.set("currencies.default", "gems");
+        installed.set("currencies.definitions.gems.name-singular", "Gem");
+        installed.set("currencies.definitions.gems.name-plural", "Gems");
+        installed.set("currencies.definitions.gems.decimal-digits", 0);
+        installed.set("currencies.definitions.gems.starting-balance", 5.0);
+        installed.set("currencies.definitions.gems.max-balance", 5000.0);
+        installed.set("currencies.definitions.openeco", null);
+        installed.set("messages.account-name-conflict", null);
+
+        java.util.Set<String> before = ConfigMigrator.keyPaths(installed);
+        YamlConfiguration afterRestart = ConfigMigrator.rewrite(installed, defaults);
+
+        assertFalse(afterRestart.contains("currencies.definitions.openeco"),
+                "Deleted starter currency must stay deleted across restarts");
+        assertFalse(afterRestart.contains("messages.account-name-conflict"),
+                "Deleted optional keys must stay deleted on the same schema version");
+        assertEquals(before, ConfigMigrator.keyPaths(afterRestart),
+                "Unchanged schema restart must not mark config.yml dirty for rewrite");
+    }
+
+    @Test
+    void upgradingSchemaVersionAddsNewDefaultsWithoutResurrectingDeletedStarterCurrency() {
+        YamlConfiguration current = loadBundledDefaultConfig();
+        current.set("currencies.default", "gems");
+        current.set("currencies.definitions.gems.name-singular", "Gem");
+        current.set("currencies.definitions.gems.name-plural", "Gems");
+        current.set("currencies.definitions.gems.decimal-digits", 0);
+        current.set("currencies.definitions.gems.starting-balance", 5.0);
+        current.set("currencies.definitions.gems.max-balance", 5000.0);
+        current.set("currencies.definitions.openeco", null);
+
+        YamlConfiguration upgradedTemplate = loadBundledDefaultConfig();
+        upgradedTemplate.set("config-version", 2);
+        upgradedTemplate.set("experimental.new-setting", true);
+
+        YamlConfiguration upgraded = ConfigMigrator.rewrite(current, upgradedTemplate);
+
+        assertEquals(2, upgraded.getInt("config-version"));
+        assertTrue(upgraded.getBoolean("experimental.new-setting"));
+        assertFalse(upgraded.contains("currencies.definitions.openeco"),
+                "Upgrading schema version must not resurrect previously deleted starter currency");
+    }
+
     private static YamlConfiguration loadBundledDefaultConfig() {
         try (InputStream input = Objects.requireNonNull(
                 ConfigMigratorTest.class.getClassLoader().getResourceAsStream("config.yml"),

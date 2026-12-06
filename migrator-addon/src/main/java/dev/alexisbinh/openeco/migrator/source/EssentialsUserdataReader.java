@@ -82,6 +82,9 @@ public final class EssentialsUserdataReader implements EconomySourceReader {
         }
 
         BigDecimal balance = readMoney(yaml);
+        if (balance == null) {
+            return;
+        }
 
         String name = yaml.getString("last-account-name");
         if (name == null || name.isBlank()) {
@@ -97,12 +100,17 @@ public final class EssentialsUserdataReader implements EconomySourceReader {
     private static BigDecimal readMoney(YamlConfiguration yaml) {
         Object raw = yaml.get("money");
         if (raw instanceof Number number) {
-            return BigDecimal.valueOf(number.doubleValue());
+            double value = number.doubleValue();
+            return Double.isFinite(value) ? BigDecimal.valueOf(value) : null;
         }
         if (raw instanceof String text && !text.isBlank()) {
-            return new BigDecimal(text.trim());
+            try {
+                return new BigDecimal(text.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
         }
-        return BigDecimal.valueOf(yaml.getDouble("money"));
+        return null;
     }
 
     private static String sanitizeName(String name) {

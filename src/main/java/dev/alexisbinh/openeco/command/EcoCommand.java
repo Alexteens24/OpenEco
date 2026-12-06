@@ -345,18 +345,33 @@ public class EcoCommand implements TabExecutor {
         return true;
     }
 
+    public static boolean hasAnySubcommandPermission(CommandSender sender) {
+        for (String sub : SUBCOMMANDS) {
+            if (hasSubcommandPermission(sender, sub)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasSubcommandPermission(CommandSender sender, String subcommand) {
+        return sender.hasPermission("openeco.command.eco." + subcommand);
+    }
+
     @Override
     public List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command,
                                       @NotNull String alias, @NotNull String[] args) {
         if (args.length == 1) {
             String prefix = args[0].toLowerCase();
             return SUBCOMMANDS.stream()
-                    .filter(s -> s.startsWith(prefix))
+                    .filter(s -> s.startsWith(prefix) && hasSubcommandPermission(sender, s))
                     .toList();
         }
         if (args.length == 2) {
             String sub = args[0].toLowerCase();
-            if (sub.equals("give") || sub.equals("take") || sub.equals("set") || sub.equals("reset") || sub.equals("delete") || sub.equals("freeze") || sub.equals("unfreeze") || sub.equals("rename")) {
+            if ((sub.equals("give") || sub.equals("take") || sub.equals("set") || sub.equals("reset")
+                    || sub.equals("delete") || sub.equals("freeze") || sub.equals("unfreeze") || sub.equals("rename"))
+                    && hasSubcommandPermission(sender, sub)) {
                 String prefix = args[1].toLowerCase();
                 return service.getAccountNames().stream()
                         .filter(n -> n.toLowerCase().startsWith(prefix))
@@ -364,7 +379,7 @@ public class EcoCommand implements TabExecutor {
                         .toList();
             }
         }
-        if (args.length == 3 && args[0].equalsIgnoreCase("reset")) {
+        if (args.length == 3 && args[0].equalsIgnoreCase("reset") && hasSubcommandPermission(sender, "reset")) {
             String prefix = args[2].toLowerCase();
             return service.getCurrencyIds().stream()
                     .filter(id -> id.toLowerCase().startsWith(prefix))
@@ -373,7 +388,8 @@ public class EcoCommand implements TabExecutor {
         }
         if (args.length == 4) {
             String sub = args[0].toLowerCase();
-            if (sub.equals("give") || sub.equals("take") || sub.equals("set")) {
+            if ((sub.equals("give") || sub.equals("take") || sub.equals("set"))
+                    && hasSubcommandPermission(sender, sub)) {
                 String prefix = args[3].toLowerCase();
                 return service.getCurrencyIds().stream()
                         .filter(id -> id.toLowerCase().startsWith(prefix))

@@ -32,9 +32,12 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 
 final class TransactionHistoryService {
+
+    private static final int PRUNE_BATCH_SIZE = 1_000;
 
     private final TransactionRepository repository;
     private final Logger log;
@@ -103,20 +106,28 @@ final class TransactionHistoryService {
     }
 
     /**
-     * Submits a prune job to the transaction executor. Rows with timestamp older
-     * than {@code retentionDays} days are deleted.
+     * Submits bounded prune chunks to the transaction executor so pending writes and
+     * {@link #waitForDrain()} can interleave between chunks instead of stalling on one huge delete.
      *
      * @param retentionDays must be > 0
      */
     void pruneOldTransactions(int retentionDays) {
         if (shuttingDown.get()) return;
         long cutoffMs = System.currentTimeMillis() - (long) retentionDays * 86_400_000L;
+        schedulePruneBatch(cutoffMs, retentionDays, new AtomicInteger());
+    }
+
+    private void schedulePruneBatch(long cutoffMs, int retentionDays, AtomicInteger totalDeleted) {
+        if (shuttingDown.get()) return;
         try {
             transactionExecutor.execute(() -> {
                 try {
-                    int deleted = repository.pruneTransactions(cutoffMs);
-                    if (deleted > 0) {
-                        log.info("Pruned " + deleted + " transaction(s) older than " + retentionDays + " day(s).");
+                    int deleted = repository.pruneTransactionsBatch(cutoffMs, PRUNE_BATCH_SIZE);
+                    int accumulated = totalDeleted.addAndGet(deleted);
+                    if (deleted > 0 && !shuttingDown.get()) {
+                        schedulePruneBatch(cutoffMs, retentionDays, totalDeleted);
+                    } else if (accumulated > 0) {
+                        log.info("Pruned " + accumulated + " transaction(s) older than " + retentionDays + " day(s).");
                     }
                 } catch (SQLException e) {
                     log.warning("Failed to prune transaction history: " + e.getMessage());

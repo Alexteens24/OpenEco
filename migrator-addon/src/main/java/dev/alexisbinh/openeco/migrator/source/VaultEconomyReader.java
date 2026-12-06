@@ -135,7 +135,10 @@ public final class VaultEconomyReader implements EconomySourceReader {
                     .findFirst()
                     .orElse(null);
         }
-        OfflinePlayer offlinePlayer = Bukkit.getOfflinePlayer(name);
+        OfflinePlayer offlinePlayer = Bukkit.getOfflinePlayerIfCached(name);
+        if (offlinePlayer == null) {
+            return null;
+        }
         UUID id = offlinePlayer.getUniqueId();
         return id == null ? null : id;
     }

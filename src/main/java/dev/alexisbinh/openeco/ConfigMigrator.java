@@ -27,6 +27,8 @@ final class ConfigMigrator {
 
     private static final String LEGACY_CURRENCY_ROOT = "currency";
     private static final String LEGACY_LOAD_STRATEGY = "accounts.load-strategy";
+    private static final String CONFIG_VERSION_KEY = "config-version";
+    private static final String CURRENCIES_DEFINITIONS_PATH = "currencies.definitions";
 
     private ConfigMigrator() {
     }
@@ -49,11 +51,20 @@ final class ConfigMigrator {
         Objects.requireNonNull(currentConfig, "currentConfig");
         Objects.requireNonNull(defaultConfig, "defaultConfig");
 
+        int currentVersion = currentConfig.getInt(CONFIG_VERSION_KEY, 0);
+        int templateVersion = defaultConfig.getInt(CONFIG_VERSION_KEY, 0);
+
         migrateLegacyCurrencySection(currentConfig, currentConfig);
         migrateRenamedSettings(currentConfig, currentConfig);
         currentConfig.set(LEGACY_LOAD_STRATEGY, null);
         dropSectionIfEmpty(currentConfig, "accounts");
-        addMissingDefaults(defaultConfig, currentConfig);
+
+        if (templateVersion <= 0 || currentVersion < templateVersion) {
+            addMissingDefaults(defaultConfig, currentConfig, "", currentVersion > 0);
+            if (templateVersion > 0) {
+                currentConfig.set(CONFIG_VERSION_KEY, templateVersion);
+            }
+        }
         adoptTemplateComments(defaultConfig, currentConfig);
         return currentConfig;
     }
@@ -68,8 +79,10 @@ final class ConfigMigrator {
         return new TreeSet<>(section.getKeys(true));
     }
 
-    private static void addMissingDefaults(ConfigurationSection template, ConfigurationSection target) {
+    private static void addMissingDefaults(ConfigurationSection template, ConfigurationSection target,
+                                           String parentPath, boolean skipNonEmptyCurrencyDefinitions) {
         for (String key : template.getKeys(false)) {
+            String path = parentPath.isEmpty() ? key : parentPath + "." + key;
             ConfigurationSection templateChild = template.getConfigurationSection(key);
 
             if (templateChild == null) {
@@ -81,13 +94,19 @@ final class ConfigMigrator {
             }
 
             ConfigurationSection targetChild = target.getConfigurationSection(key);
+            if (skipNonEmptyCurrencyDefinitions
+                    && CURRENCIES_DEFINITIONS_PATH.equals(path)
+                    && targetChild != null
+                    && !targetChild.getKeys(false).isEmpty()) {
+                continue;
+            }
             if (targetChild == null) {
                 targetChild = target.createSection(key);
-                addMissingDefaults(templateChild, targetChild);
+                addMissingDefaults(templateChild, targetChild, path, skipNonEmptyCurrencyDefinitions);
                 continue;
             }
 
-            addMissingDefaults(templateChild, targetChild);
+            addMissingDefaults(templateChild, targetChild, path, skipNonEmptyCurrencyDefinitions);
         }
     }
 

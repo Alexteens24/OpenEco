@@ -256,6 +256,29 @@ class CommandConfiguratorTest {
         assertTrue(suggestions.isEmpty());
     }
 
+    @Test
+    void commandBridgeExposesConfiguredPermissionAndCanUseGate() {
+        TabExecutor executor = mock(TabExecutor.class);
+        CommandBridge singlePerm = new CommandBridge("balance", executor, "openeco.command.balance");
+        CommandSender denied = mock(CommandSender.class);
+        CommandSender allowed = mock(CommandSender.class);
+        when(denied.hasPermission("openeco.command.balance")).thenReturn(false);
+        when(allowed.hasPermission("openeco.command.balance")).thenReturn(true);
+
+        BasicCommand basic = singlePerm.asBasicCommand();
+        assertEquals("openeco.command.balance", basic.permission());
+        assertFalse(basic.canUse(denied));
+        assertTrue(basic.canUse(allowed));
+
+        CommandBridge predicateGate = new CommandBridge("eco", executor,
+                sender -> sender.hasPermission("openeco.command.eco.give"));
+        when(denied.hasPermission("openeco.command.eco.give")).thenReturn(false);
+        when(allowed.hasPermission("openeco.command.eco.give")).thenReturn(true);
+
+        assertFalse(predicateGate.asBasicCommand().canUse(denied));
+        assertTrue(predicateGate.asBasicCommand().canUse(allowed));
+    }
+
     private void assertRegistered(String name, String... aliases) {
         assertTrue(commands.registered.containsKey(name), name);
         assertTrue(commands.registered.containsKey("openeco:" + name), "openeco:" + name);

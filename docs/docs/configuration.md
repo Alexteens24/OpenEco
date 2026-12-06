@@ -1,6 +1,6 @@
 # Configuration
 
-The `config.yml` file lives in `plugins/OpenEco/`. OpenEco auto-migrates legacy `currency.*` keys into `currencies.*`, `autosave-interval` into `persistence.autosave-interval-seconds`, and `baltop.cache-ttl-seconds` into `baltop.refresh-interval-seconds` on startup and `/eco reload`.
+The `config.yml` file lives in `plugins/openeco/`. OpenEco auto-migrates legacy `currency.*` keys into `currencies.*`, `autosave-interval` into `persistence.autosave-interval-seconds`, and `baltop.cache-ttl-seconds` into `baltop.refresh-interval-seconds` on startup and `/eco reload`.
 
 Migration edits your file **in place**: it only retires the settings it replaces and adds the keys an upgrade introduced. Your own ordering, custom keys and comments are never rewritten, and the file is not saved at all when no key was added. A key named `currency` below the top level belongs to another plugin and is left alone — only the root `currency` section is migrated.
 
@@ -71,7 +71,7 @@ Backend: `sqlite`, `h2`, `mysql`, `mariadb`, or `postgresql`. Changing type does
 <ConfigGroup name="sqlite">
 
 <ConfigProperty name="file" value="economy.db" type="string">
-SQLite database file name under `plugins/OpenEco/`. WAL sidecar files (`-wal`, `-shm`) are normal while running.
+SQLite database file name under `plugins/openeco/`. WAL sidecar files (`-wal`, `-shm`) are normal while running.
 </ConfigProperty>
 
 </ConfigGroup>

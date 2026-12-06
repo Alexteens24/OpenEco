@@ -22,10 +22,13 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabExecutor;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Predicate;
 
 /**
  * Exposes a Bukkit {@link TabExecutor} as a Paper/Brigadier {@link BasicCommand}.
@@ -37,10 +40,31 @@ import java.util.List;
 public final class CommandBridge extends Command {
 
     private final TabExecutor executor;
+    private final @Nullable String requiredPermission;
+    private final Predicate<CommandSender> canUseCheck;
 
     public CommandBridge(String name, TabExecutor executor) {
+        this(name, executor, null, sender -> true);
+    }
+
+    public CommandBridge(String name, TabExecutor executor, @Nullable String requiredPermission) {
+        this(name, executor, requiredPermission,
+                requiredPermission == null ? sender -> true : sender -> sender.hasPermission(requiredPermission));
+    }
+
+    public CommandBridge(String name, TabExecutor executor, Predicate<CommandSender> canUseCheck) {
+        this(name, executor, null, canUseCheck);
+    }
+
+    private CommandBridge(String name, TabExecutor executor, @Nullable String requiredPermission,
+                          Predicate<CommandSender> canUseCheck) {
         super(name);
         this.executor = executor;
+        this.requiredPermission = requiredPermission;
+        this.canUseCheck = Objects.requireNonNull(canUseCheck, "canUseCheck");
+        if (requiredPermission != null) {
+            setPermission(requiredPermission);
+        }
     }
 
     @Override
@@ -68,6 +92,16 @@ public final class CommandBridge extends Command {
                                                        @NotNull String[] args) {
                 return CommandBridge.this.tabComplete(
                         source.getSender(), CommandBridge.this.getName(), args);
+            }
+
+            @Override
+            public @Nullable String permission() {
+                return requiredPermission;
+            }
+
+            @Override
+            public boolean canUse(@NotNull CommandSender sender) {
+                return canUseCheck.test(sender);
             }
         };
     }

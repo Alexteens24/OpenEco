@@ -55,6 +55,22 @@ class EconomySourceReaderTest {
     }
 
     @Test
+    void essentialsReaderSkipsMalformedMoneyStringWithoutAbortingOtherUsers() throws Exception {
+        UUID aliceId = UUID.randomUUID();
+        UUID corruptId = UUID.randomUUID();
+        Path plugins = tempDir.resolve("plugins");
+        MigrationTestSupport.createEssentialsUser(plugins, aliceId, "Alice", "125.50");
+        MigrationTestSupport.createEssentialsUser(plugins, corruptId, "Corrupt", "not-a-number");
+
+        EssentialsUserdataReader reader = new EssentialsUserdataReader();
+        MigrationContext context = MigrationTestSupport.context(plugins);
+
+        List<ForeignAccount> accounts = reader.read(context);
+        assertEquals(1, accounts.size());
+        assertEquals(aliceId, accounts.getFirst().id());
+    }
+
+    @Test
     void liteEcoReaderLoadsSqliteAccounts() throws Exception {
         UUID id = UUID.randomUUID();
         Path plugins = tempDir.resolve("plugins");
@@ -127,6 +143,28 @@ class EconomySourceReaderTest {
         assertEquals(1, accounts.size());
         assertEquals("Collector", accounts.getFirst().name());
         assertEquals(0, new BigDecimal("5000").compareTo(accounts.getFirst().balance()));
+    }
+
+    @Test
+    void playerPointsReaderSupportsLongValuesAboveIntMax() throws Exception {
+        UUID id = UUID.randomUUID();
+        Path plugins = tempDir.resolve("plugins");
+        Path dbFile = plugins.resolve("PlayerPoints").resolve("playerpoints.db");
+        java.nio.file.Files.createDirectories(dbFile.getParent());
+        long bigPoints = 5_000_000_000L;
+        try (java.sql.Connection conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dbFile);
+             java.sql.Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE playerpoints_points (uuid VARCHAR(36) PRIMARY KEY, points BIGINT NOT NULL)");
+            stmt.execute("CREATE TABLE playerpoints_username_cache (uuid VARCHAR(36) PRIMARY KEY, username VARCHAR(16) NOT NULL)");
+            stmt.execute("INSERT INTO playerpoints_points VALUES('" + id + "', " + bigPoints + ")");
+            stmt.execute("INSERT INTO playerpoints_username_cache VALUES('" + id + "', 'Whale')");
+        }
+
+        PlayerPointsReader reader = new PlayerPointsReader();
+        List<ForeignAccount> accounts = reader.read(MigrationTestSupport.context(plugins));
+        assertEquals(1, accounts.size());
+        assertEquals("Whale", accounts.getFirst().name());
+        assertEquals(0, BigDecimal.valueOf(bigPoints).compareTo(accounts.getFirst().balance()));
     }
 
     @Test

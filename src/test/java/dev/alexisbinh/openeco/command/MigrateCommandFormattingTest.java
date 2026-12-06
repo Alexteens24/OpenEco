@@ -16,12 +16,30 @@
 
 package dev.alexisbinh.openeco.command;
 
+import dev.alexisbinh.openeco.OpenEcoPlugin;
+import dev.alexisbinh.openeco.service.AccountService;
+import io.papermc.paper.threadedregions.scheduler.AsyncScheduler;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import org.bukkit.Server;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Migration output includes exception messages and imported data, which may contain legacy
@@ -52,6 +70,41 @@ class MigrateCommandFormattingTest {
     void nullReasonFallsBackInsteadOfPrintingNull() {
         assertEquals("Migration failed: unknown error", plain(MigrateCommand.migrationFailed(null)));
         assertEquals("- unknown error", plain(MigrateCommand.migrationErrorLine(null)));
+    }
+
+    @Test
+    void fileAndDatabaseSourcesRunAsyncWhileVaultRunsSynchronously() throws Exception {
+        OpenEcoPlugin plugin = mock(OpenEcoPlugin.class);
+        Server server = mock(Server.class);
+        AsyncScheduler asyncScheduler = mock(AsyncScheduler.class);
+        when(plugin.getServer()).thenReturn(server);
+        when(plugin.getLogger()).thenReturn(Logger.getLogger("migrate-cmd-test"));
+        when(server.getAsyncScheduler()).thenReturn(asyncScheduler);
+
+        AccountService service = mock(AccountService.class);
+        MigrateCommand.MigrationBridge bridge = mock(MigrateCommand.MigrationBridge.class);
+        when(bridge.isAvailable()).thenReturn(true);
+
+        CommandSender sender = mock(CommandSender.class);
+        when(sender.hasPermission("openeco.migrator.admin")).thenReturn(true);
+        Command cmd = mock(Command.class);
+
+        MigrateCommand subject = new MigrateCommand(plugin, service, null, bridge);
+
+        // Vault must run on the caller thread without using AsyncScheduler
+        subject.onCommand(sender, cmd, "openecomigrate", new String[]{"vault", "--scan"});
+        verify(bridge).scan(sender, "vault");
+        verify(asyncScheduler, never()).runNow(any(), any());
+
+        // File/SQLite sources (e.g. essentials) must schedule via AsyncScheduler
+        subject.onCommand(sender, cmd, "openecomigrate", new String[]{"essentials", "--scan"});
+        verify(bridge, never()).scan(sender, "essentials");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Consumer<ScheduledTask>> captor = ArgumentCaptor.forClass(Consumer.class);
+        verify(asyncScheduler).runNow(eq(plugin), captor.capture());
+        captor.getValue().accept(mock(ScheduledTask.class));
+        verify(bridge).scan(sender, "essentials");
     }
 
     private static String plain(Component component) {

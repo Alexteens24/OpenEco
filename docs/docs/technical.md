@@ -34,7 +34,7 @@ Eager mode uses lightweight per-currency snapshots. Lazy mode flushes dirty bala
 
 ## Storage
 
-- Local: SQLite or H2 under `plugins/OpenEco/`.
+- Local: SQLite or H2 under `plugins/openeco/`.
 - Remote: MySQL, MariaDB, or PostgreSQL through HikariCP.
 - SQLite uses WAL mode — `economy.db-wal` and `economy.db-shm` are normal while running.
 - Deleting rows does not immediately shrink the SQLite file.

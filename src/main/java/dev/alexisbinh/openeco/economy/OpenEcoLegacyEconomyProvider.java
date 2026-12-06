@@ -58,7 +58,11 @@ public class OpenEcoLegacyEconomyProvider implements Economy {
     @Override public String getName() { return "openeco"; }
     @Override public boolean hasBankSupport() { return false; }
     @Override public int fractionalDigits() { return service.getFractionalDigits(); }
-    @Override public String format(double amount) { return service.format(BigDecimal.valueOf(amount)); }
+    @Override public String format(double amount) {
+        return Double.isFinite(amount)
+                ? service.format(BigDecimal.valueOf(amount))
+                : service.format(BigDecimal.ZERO);
+    }
     @Override public String currencyNamePlural() { return service.getCurrencyPlural(); }
     @Override public String currencyNameSingular() { return service.getCurrencySingular(); }
 
@@ -84,6 +88,10 @@ public class OpenEcoLegacyEconomyProvider implements Economy {
         return new EconomyResponse(0, 0, EconomyResponse.ResponseType.FAILURE, "Account not found");
     }
 
+    private static EconomyResponse nonFiniteAmount() {
+        return new EconomyResponse(0, 0, EconomyResponse.ResponseType.FAILURE, "Amount must be finite");
+    }
+
     @Override public boolean hasAccount(String playerName) { return service.findByName(playerName).isPresent(); }
     @Override public boolean hasAccount(OfflinePlayer player) { return service.hasAccount(player.getUniqueId()); }
     @Override public boolean hasAccount(String playerName, String worldName) { return hasAccount(playerName); }
@@ -101,7 +109,7 @@ public class OpenEcoLegacyEconomyProvider implements Economy {
     @Override public double getBalance(OfflinePlayer player, String world) { return getBalance(player); }
 
     @Override public boolean has(String playerName, double amount) {
-        if (amount < 0) {
+        if (!Double.isFinite(amount) || amount < 0) {
             return false;
         }
         BigDecimal requestedAmount = BigDecimal.valueOf(amount);
@@ -109,27 +117,48 @@ public class OpenEcoLegacyEconomyProvider implements Economy {
                 .map(accountId -> service.has(accountId, requestedAmount))
                 .orElse(false);
     }
-    @Override public boolean has(OfflinePlayer player, double amount) { return service.has(player.getUniqueId(), BigDecimal.valueOf(amount)); }
+    @Override public boolean has(OfflinePlayer player, double amount) {
+        if (!Double.isFinite(amount) || amount < 0) {
+            return false;
+        }
+        return service.has(player.getUniqueId(), BigDecimal.valueOf(amount));
+    }
     @Override public boolean has(String playerName, String worldName, double amount) { return has(playerName, amount); }
     @Override public boolean has(OfflinePlayer player, String worldName, double amount) { return has(player, amount); }
 
     // ── Balance mutations ─────────────────────────────────────────────────────
 
     @Override public EconomyResponse withdrawPlayer(String playerName, double amount) {
+        if (!Double.isFinite(amount)) {
+            return nonFiniteAmount();
+        }
         return accountIdOf(playerName)
                 .map(accountId -> toV1(service.withdraw(accountId, BigDecimal.valueOf(amount))))
                 .orElseGet(OpenEcoLegacyEconomyProvider::accountNotFound);
     }
-    @Override public EconomyResponse withdrawPlayer(OfflinePlayer player, double amount) { return toV1(service.withdraw(player.getUniqueId(), BigDecimal.valueOf(amount))); }
+    @Override public EconomyResponse withdrawPlayer(OfflinePlayer player, double amount) {
+        if (!Double.isFinite(amount)) {
+            return nonFiniteAmount();
+        }
+        return toV1(service.withdraw(player.getUniqueId(), BigDecimal.valueOf(amount)));
+    }
     @Override public EconomyResponse withdrawPlayer(String playerName, String worldName, double amount) { return withdrawPlayer(playerName, amount); }
     @Override public EconomyResponse withdrawPlayer(OfflinePlayer player, String worldName, double amount) { return withdrawPlayer(player, amount); }
 
     @Override public EconomyResponse depositPlayer(String playerName, double amount) {
+        if (!Double.isFinite(amount)) {
+            return nonFiniteAmount();
+        }
         return accountIdOf(playerName)
                 .map(accountId -> toV1(service.deposit(accountId, BigDecimal.valueOf(amount))))
                 .orElseGet(OpenEcoLegacyEconomyProvider::accountNotFound);
     }
-    @Override public EconomyResponse depositPlayer(OfflinePlayer player, double amount) { return toV1(service.deposit(player.getUniqueId(), BigDecimal.valueOf(amount))); }
+    @Override public EconomyResponse depositPlayer(OfflinePlayer player, double amount) {
+        if (!Double.isFinite(amount)) {
+            return nonFiniteAmount();
+        }
+        return toV1(service.deposit(player.getUniqueId(), BigDecimal.valueOf(amount)));
+    }
     @Override public EconomyResponse depositPlayer(String playerName, String worldName, double amount) { return depositPlayer(playerName, amount); }
     @Override public EconomyResponse depositPlayer(OfflinePlayer player, String worldName, double amount) { return depositPlayer(player, amount); }
 

@@ -143,6 +143,12 @@ public class JdbcAccountRepository implements AccountRepository {
                         ts             BIGINT        NOT NULL
                     )
                     """);
+                stmt.execute("""
+                    CREATE TABLE IF NOT EXISTS openeco_schema_meta (
+                        meta_key   VARCHAR(64)  NOT NULL PRIMARY KEY,
+                        meta_value VARCHAR(128) NOT NULL
+                    )
+                    """);
                 ensureColumn(conn, stmt, "transactions", "source", "VARCHAR(64)");
                 ensureColumn(conn, stmt, "transactions", "note", "VARCHAR(255)");
                 // Nullable on purpose: the default is applied by the parameterized backfill
@@ -153,15 +159,22 @@ public class JdbcAccountRepository implements AccountRepository {
                 ensureColumn(conn, stmt, "accounts", "is_system", "BOOLEAN NOT NULL DEFAULT FALSE");
                 ensureColumn(conn, stmt, "accounts", "last_seen", "BIGINT");
                 ensureColumn(conn, stmt, "accounts", "normalized_name", "VARCHAR(16)");
-                stmt.executeUpdate("UPDATE accounts SET normalized_name=LOWER(TRIM(name)) "
-                        + "WHERE normalized_name IS NULL OR normalized_name=''");
-                failOnDuplicateNormalizedNames(conn);
-                createIndexIfMissing(conn, stmt, "accounts", "ux_accounts_normalized_name",
-                        uniqueNormalizedNameIndexSql());
+                if (!indexExists(conn, "accounts", "ux_accounts_normalized_name")) {
+                    stmt.executeUpdate("UPDATE accounts SET normalized_name=LOWER(TRIM(name)) "
+                            + "WHERE normalized_name IS NULL OR normalized_name=''");
+                    failOnDuplicateNormalizedNames(conn);
+                    createIndexIfMissing(conn, stmt, "accounts", "ux_accounts_normalized_name",
+                            uniqueNormalizedNameIndexSql());
+                }
                 createIndexIfMissing(conn, stmt, "transactions", "idx_tx_target_ts",
                         dialect.createTransactionIndexSql());
-                backfillDefaultBalances(conn);
-                backfillTransactionCurrencies(conn);
+                createIndexIfMissing(conn, stmt, "transactions", "idx_tx_ts",
+                        dialect.createTransactionTimestampIndexSql());
+                if (!hasSchemaMarker(conn, "backfill_v1")) {
+                    backfillDefaultBalances(conn);
+                    backfillTransactionCurrencies(conn);
+                    recordSchemaMarker(conn, "backfill_v1", "1");
+                }
                 conn.commit();
             } catch (SQLException e) {
                 conn.rollback();
@@ -815,16 +828,25 @@ public class JdbcAccountRepository implements AccountRepository {
         }
     }
 
+    private static final String TRANSACTION_SELECT_COLUMNS =
+            "SELECT type,counterpart_id,target_id,amount,balance_before,balance_after,ts,source,note,currency_id "
+                    + "FROM transactions ";
+    private static final String TRANSACTION_MIGRATION_ORDER_BY =
+            "ORDER BY ts ASC, type ASC, target_id ASC, amount ASC, balance_before ASC, balance_after ASC,"
+                    + " COALESCE(counterpart_id, '') ASC, COALESCE(currency_id, '') ASC,"
+                    + " COALESCE(source, '') ASC, COALESCE(note, '') ASC ";
+
+    record TransactionPageCursor(long timestamp, int skipAtTimestamp) {
+    }
+
+    record TransactionPage(List<TransactionEntry> entries, @Nullable TransactionPageCursor nextCursor) {
+    }
+
     public List<TransactionEntry> loadTransactions(int limit, long offset) throws SQLException {
         // Paginated migration reads need a deterministic total order. ORDER BY ts alone is not
         // stable when rows share a timestamp, which lets a row appear on two pages or none.
         // Identical rows are interchangeable, so the full row is a safe tiebreaker.
-        String sql = "SELECT type,counterpart_id,target_id,amount,balance_before,balance_after,ts,source,note,currency_id "
-                + "FROM transactions "
-                + "ORDER BY ts ASC, type ASC, target_id ASC, amount ASC, balance_before ASC, balance_after ASC,"
-                + " COALESCE(counterpart_id, '') ASC, COALESCE(currency_id, '') ASC,"
-                + " COALESCE(source, '') ASC, COALESCE(note, '') ASC "
-                + "LIMIT ? OFFSET ?";
+        String sql = TRANSACTION_SELECT_COLUMNS + TRANSACTION_MIGRATION_ORDER_BY + "LIMIT ? OFFSET ?";
         List<TransactionEntry> result = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -837,6 +859,84 @@ public class JdbcAccountRepository implements AccountRepository {
             }
         }
         return result;
+    }
+
+    /**
+     * Keyset-cursor pagination for transaction migration. Uses an index-only {@code ts} probe
+     * via {@code idx_tx_ts} to bound the sorted window so repeated pages do not rescan earlier
+     * rows with large SQL {@code OFFSET}s, while breaking identical-timestamp ties deterministically.
+     */
+    TransactionPage loadTransactionsAfter(@Nullable TransactionPageCursor cursor, int limit) throws SQLException {
+        if (limit <= 0) {
+            return new TransactionPage(List.of(), null);
+        }
+        try (Connection conn = dataSource.getConnection()) {
+            long maxTs = 0L;
+            int probedCount = 0;
+            String probeSql = cursor == null
+                    ? "SELECT ts FROM transactions ORDER BY ts ASC LIMIT ?"
+                    : "SELECT ts FROM transactions WHERE ts >= ? ORDER BY ts ASC LIMIT ? OFFSET ?";
+            try (PreparedStatement probe = conn.prepareStatement(probeSql)) {
+                int param = 1;
+                if (cursor != null) {
+                    probe.setLong(param++, cursor.timestamp());
+                }
+                probe.setInt(param++, limit + 1);
+                if (cursor != null) {
+                    probe.setInt(param, cursor.skipAtTimestamp());
+                }
+                try (ResultSet rs = probe.executeQuery()) {
+                    while (rs.next()) {
+                        probedCount++;
+                        if (probedCount <= limit) {
+                            maxTs = rs.getLong(1);
+                        }
+                    }
+                }
+            }
+            if (probedCount == 0) {
+                return new TransactionPage(List.of(), null);
+            }
+
+            boolean hasMore = probedCount > limit;
+            String pageSql = cursor == null
+                    ? TRANSACTION_SELECT_COLUMNS + "WHERE ts <= ? " + TRANSACTION_MIGRATION_ORDER_BY + "LIMIT ?"
+                    : TRANSACTION_SELECT_COLUMNS + "WHERE ts >= ? AND ts <= ? "
+                            + TRANSACTION_MIGRATION_ORDER_BY + "LIMIT ? OFFSET ?";
+            List<TransactionEntry> entries = new ArrayList<>();
+            try (PreparedStatement fetch = conn.prepareStatement(pageSql)) {
+                int param = 1;
+                if (cursor != null) {
+                    fetch.setLong(param++, cursor.timestamp());
+                }
+                fetch.setLong(param++, maxTs);
+                fetch.setInt(param++, limit);
+                if (cursor != null) {
+                    fetch.setInt(param, cursor.skipAtTimestamp());
+                }
+                try (ResultSet rs = fetch.executeQuery()) {
+                    while (rs.next()) {
+                        entries.add(mapRow(rs));
+                    }
+                }
+            }
+            if (!hasMore || entries.isEmpty()) {
+                return new TransactionPage(entries, null);
+            }
+
+            long lastTs = entries.getLast().getTimestamp();
+            int trailingAtLastTs = 0;
+            for (int i = entries.size() - 1; i >= 0; i--) {
+                if (entries.get(i).getTimestamp() != lastTs) {
+                    break;
+                }
+                trailingAtLastTs++;
+            }
+            int nextSkipAtTs = (cursor != null && lastTs == cursor.timestamp())
+                    ? cursor.skipAtTimestamp() + trailingAtLastTs
+                    : trailingAtLastTs;
+            return new TransactionPage(entries, new TransactionPageCursor(lastTs, nextSkipAtTs));
+        }
     }
 
     public void insertTransactionsBatch(List<TransactionEntry> entries) throws SQLException {
@@ -951,31 +1051,34 @@ public class JdbcAccountRepository implements AccountRepository {
         }
     }
 
-    private void backfillDefaultBalances(Connection conn) throws SQLException {
-        try (PreparedStatement selectAccounts = conn.prepareStatement(
-                     "SELECT id,balance,updated_at FROM accounts");
-             PreparedStatement hasAnyBalance = conn.prepareStatement(
-                     "SELECT 1 FROM account_balances WHERE account_id=?");
-             PreparedStatement insertBalance = conn.prepareStatement(
-                     "INSERT INTO account_balances(account_id,currency_id,balance,updated_at) VALUES(?,?,?,?)")) {
-            try (ResultSet rs = selectAccounts.executeQuery()) {
-                while (rs.next()) {
-                    String accountId = rs.getString("id");
-                    hasAnyBalance.setString(1, accountId);
-                    try (ResultSet existing = hasAnyBalance.executeQuery()) {
-                        if (existing.next()) {
-                            continue;
-                        }
-                    }
-
-                    insertBalance.setString(1, accountId);
-                    insertBalance.setString(2, defaultCurrencyId);
-                    insertBalance.setBigDecimal(3, rs.getBigDecimal("balance"));
-                    insertBalance.setLong(4, rs.getLong("updated_at"));
-                    insertBalance.addBatch();
-                }
+    private boolean hasSchemaMarker(Connection conn, String key) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT 1 FROM openeco_schema_meta WHERE meta_key=?")) {
+            ps.setString(1, key);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
             }
-            insertBalance.executeBatch();
+        }
+    }
+
+    private void recordSchemaMarker(Connection conn, String key, String value) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(dialect.insertSchemaMetaSql())) {
+            ps.setString(1, key);
+            ps.setString(2, value);
+            ps.executeUpdate();
+        }
+    }
+
+    private void backfillDefaultBalances(Connection conn) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO account_balances(account_id, currency_id, balance, updated_at)
+                SELECT a.id, ?, a.balance, a.updated_at
+                FROM accounts a
+                LEFT JOIN account_balances b ON b.account_id = a.id
+                WHERE b.account_id IS NULL
+                """)) {
+            ps.setString(1, defaultCurrencyId);
+            ps.executeUpdate();
         }
     }
 
@@ -1102,13 +1205,45 @@ public class JdbcAccountRepository implements AccountRepository {
         return new TransactionEntry(type, counterpartId, tgtId, amount, before, after, ts, source, note, currencyId);
     }
 
+    private static final int DEFAULT_PRUNE_BATCH_SIZE = 5_000;
+
     @Override
     public int pruneTransactions(long cutoffMs) throws SQLException {
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(
-                     "DELETE FROM transactions WHERE ts < ?")) {
-            ps.setLong(1, cutoffMs);
-            return ps.executeUpdate();
+        int totalDeleted = 0;
+        int deleted;
+        while ((deleted = pruneTransactionsBatch(cutoffMs, DEFAULT_PRUNE_BATCH_SIZE)) > 0) {
+            totalDeleted += deleted;
+        }
+        return totalDeleted;
+    }
+
+    @Override
+    public int pruneTransactionsBatch(long cutoffMs, int batchSize) throws SQLException {
+        if (batchSize <= 0) {
+            throw new IllegalArgumentException("batchSize must be positive");
+        }
+        try (Connection conn = dataSource.getConnection()) {
+            long maxChunkTs = Long.MIN_VALUE;
+            boolean found = false;
+            try (PreparedStatement select = conn.prepareStatement(
+                    "SELECT ts FROM transactions WHERE ts < ? ORDER BY ts ASC")) {
+                select.setLong(1, cutoffMs);
+                select.setMaxRows(batchSize);
+                try (ResultSet rs = select.executeQuery()) {
+                    while (rs.next()) {
+                        maxChunkTs = rs.getLong(1);
+                        found = true;
+                    }
+                }
+            }
+            if (!found) {
+                return 0;
+            }
+            try (PreparedStatement delete = conn.prepareStatement(
+                    "DELETE FROM transactions WHERE ts <= ?")) {
+                delete.setLong(1, maxChunkTs);
+                return delete.executeUpdate();
+            }
         }
     }
 

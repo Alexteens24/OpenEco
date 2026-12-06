@@ -52,6 +52,10 @@ public class PermCapListener implements Listener {
         FileConfiguration config = plugin.getConfig();
         if (!config.getBoolean("perm-cap.enabled", false)) return;
 
+        // Allow decreases (withdraw, /eco take, pay_sent, exchange_out, lower set/reset)
+        // so accounts already over the cap are never wedged.
+        if (event.getNewBalance().compareTo(event.getOldBalance()) <= 0) return;
+
         UUID playerId = event.getPlayerId();
         String currencyId = resolveCurrencyId(event.hasCurrencyId() ? event.getCurrencyId() : null);
         Player player = plugin.getServer().getPlayer(playerId);
@@ -105,7 +109,7 @@ public class PermCapListener implements Listener {
             if (perm == null || capObj == null) continue;
             if (!(capObj instanceof Number n)) continue;
             double capValue = n.doubleValue();
-            if (capValue < 0) continue;
+            if (!Double.isFinite(capValue) || capValue < 0) continue;
             if (!player.hasPermission(perm)) continue;
             BigDecimal tierCap = BigDecimal.valueOf(capValue);
             if (bestTierCap == null || tierCap.compareTo(bestTierCap) > 0) {

@@ -20,11 +20,6 @@ import dev.alexisbinh.openeco.api.BalanceCheckResult;
 import dev.alexisbinh.openeco.api.ExchangeResult;
 import dev.alexisbinh.openeco.api.OpenEcoApiException;
 import dev.alexisbinh.openeco.api.TransferPreviewResult;
-import dev.alexisbinh.openeco.event.AccountCreateEvent;
-import dev.alexisbinh.openeco.event.AccountDeleteEvent;
-import dev.alexisbinh.openeco.event.AccountDeletedEvent;
-import dev.alexisbinh.openeco.event.AccountRenameEvent;
-import dev.alexisbinh.openeco.event.AccountRenamedEvent;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.DirectTransferResult;
 import dev.alexisbinh.openeco.model.PayResult;
@@ -41,19 +36,12 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -63,7 +51,6 @@ import java.util.logging.Logger;
 public class AccountService {
 
     private static final int ACCOUNT_LOAD_BATCH_SIZE = 500;
-    private static final long NEGATIVE_CACHE_TTL_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     /** Deterministic id of the server-owned account that collects pay tax. */
     public static final UUID TREASURY_ACCOUNT_ID =
@@ -98,6 +85,26 @@ public class AccountService {
         READY_WITH_STALE_NAME
     }
 
+    public enum LoginFailureReason {
+        DEFERRED_IN_USE,
+        DEFERRED_DIRTY,
+        NAME_CONFLICT,
+        STORAGE_ERROR
+    }
+
+    public static final class LoginPreparationException extends OpenEcoApiException {
+        private final LoginFailureReason reason;
+
+        public LoginPreparationException(LoginFailureReason reason, String message) {
+            super(message);
+            this.reason = reason;
+        }
+
+        public LoginFailureReason reason() {
+            return reason;
+        }
+    }
+
     public enum RefreshStatus {
         REFRESHED,
         REMOTE_MISSING,
@@ -122,28 +129,21 @@ public class AccountService {
      */
     private final Object flushLock = new Object();
 
-    /**
-     * Accounts whose balance cannot be written to storage, used to report each offender once
-     * instead of flooding the console on every autosave cycle.
-     */
-    private final Set<UUID> blockedAccounts = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Object accountIdentityLock = new Object();
     private final AccountRegistry accountRegistry = new AccountRegistry();
     private final LeaderboardCache leaderboardCache = new LeaderboardCache();
     private final TransactionHistoryService transactionHistoryService;
     private final EventDispatcher eventDispatcher;
     private final EconomyOperations economyOperations;
+    private final AccountPersistenceManager persistenceManager;
+    private final LazyAccountLoader lazyAccountLoader;
+    private final AccountLifecycleManager lifecycleManager;
+    private final CrossServerSyncCoordinator syncCoordinator;
     private volatile EconomyConfigSnapshot config;
     private volatile boolean crossServerEnabled;
     private final AtomicBoolean leaderboardRefreshRunning = new AtomicBoolean();
     private final AtomicBoolean lazyLeaderboardDirty = new AtomicBoolean();
     private final AtomicLong accountIdentityVersion = new AtomicLong();
-    private final ConcurrentHashMap<UUID, CompletableFuture<Optional<AccountRecord>>> accountLoads = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, CompletableFuture<Optional<AccountRecord>>> nameLoads = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<UUID, Long> missingAccounts = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Long> missingNames = new ConcurrentHashMap<>();
-    private final ExecutorService accountLoader;
-    private final ExecutorService integrationExecutor;
     private volatile boolean lazyAccountMode;
     private volatile boolean lazyCacheEnabled;
     private volatile int lazyCacheMaximumSize;
@@ -163,9 +163,28 @@ public class AccountService {
         this.repository = repository;
         this.log = log;
         this.eventDispatcher = eventDispatcher;
-        this.accountLoader = boundedExecutor(threadNamePrefix + "-account-loader", 512);
-        this.integrationExecutor = boundedExecutor(threadNamePrefix + "-integration", 256);
         this.transactionHistoryService = new TransactionHistoryService(repository, threadNamePrefix, this.log);
+        this.persistenceManager = new AccountPersistenceManager(
+                repository,
+                accountRegistry,
+                transactionHistoryService,
+                this.log,
+                flushLock,
+                persistenceLock);
+        this.lazyAccountLoader = new LazyAccountLoader(
+                repository,
+                accountRegistry,
+                this.log,
+                threadNamePrefix,
+                flushLock,
+                persistenceLock,
+                accountIdentityLock,
+                accountIdentityVersion,
+                () -> this.lazyAccountMode,
+                () -> this.lazyCacheEnabled,
+                () -> this.lazyCacheMaximumSize,
+                () -> this.lazyCacheExpireNanos,
+                this::prepareLoadedRecord);
         this.economyOperations = new EconomyOperations(
                 accountRegistry,
                 () -> this.config,
@@ -173,7 +192,42 @@ public class AccountService {
                 this::logTransaction,
                 eventDispatcher,
                 this::markLeaderboardDirty,
-                this::acquireAccountLease);
+                lazyAccountLoader::acquireAccountLease);
+        this.lifecycleManager = new AccountLifecycleManager(
+                repository,
+                accountRegistry,
+                transactionHistoryService,
+                eventDispatcher,
+                this.log,
+                flushLock,
+                persistenceLock,
+                accountIdentityLock,
+                accountIdentityVersion,
+                lazyAccountLoader,
+                lastPayTime,
+                () -> this.config,
+                () -> this.lazyAccountMode,
+                this::markAllLeaderboardsDirty,
+                this::getAccount,
+                this::flushAccount);
+        this.syncCoordinator = new CrossServerSyncCoordinator(
+                repository,
+                accountRegistry,
+                this.log,
+                flushLock,
+                persistenceLock,
+                accountIdentityLock,
+                accountIdentityVersion,
+                lazyAccountLoader,
+                persistenceManager,
+                () -> this.crossServerEnabled,
+                () -> this.lazyAccountMode,
+                record -> alignLoadedRecordCurrencies(record, this.config),
+                this::markAllLeaderboardsDirty,
+                this::getAccount,
+                this::createAccountDetailed,
+                this::renameAccountDetailed,
+                this::pinAccount);
         readConfig(config);
         this.crossServerEnabled = config.getBoolean("cross-server.enabled", false);
     }
@@ -278,7 +332,7 @@ public class AccountService {
     // ── Account management ───────────────────────────────────────────────────
 
     public boolean hasAccount(UUID id) {
-        try (AccountLease lease = acquireAccountLease(id)) {
+        try (AccountLease lease = lazyAccountLoader.acquireAccountLease(id)) {
             return lease != null;
         }
     }
@@ -289,7 +343,7 @@ public class AccountService {
             return snapshot;
         }
 
-        try (AccountLease lease = acquireAccountLease(id)) {
+        try (AccountLease lease = lazyAccountLoader.acquireAccountLease(id)) {
             if (lease == null) return Optional.empty();
             synchronized (lease.record()) {
                 return Optional.of(lease.record().snapshot());
@@ -298,61 +352,11 @@ public class AccountService {
     }
 
     public Optional<AccountRecord> findByName(String name) {
-        try {
-            return loadByNameAsync(name).join();
-        } catch (CompletionException error) {
-            Throwable cause = error.getCause();
-            if (cause instanceof OpenEcoApiException apiError) throw apiError;
-            throw new OpenEcoApiException("Failed to load account by name", cause != null ? cause : error);
-        }
+        return lazyAccountLoader.findByName(name);
     }
 
     public CompletableFuture<Optional<AccountRecord>> findByNameAsync(String name) {
-        return loadByNameAsync(name);
-    }
-
-    private CompletableFuture<Optional<AccountRecord>> loadByNameAsync(String name) {
-        Optional<AccountRecord> cached = accountRegistry.findSnapshotByName(name);
-        if (cached.isPresent() || !lazyAccountMode || name == null) {
-            return CompletableFuture.completedFuture(cached);
-        }
-        String normalized = AccountRegistry.normalizeName(name);
-        if (lazyCacheEnabled && isNegativeCached(missingNames, normalized)) {
-            return CompletableFuture.completedFuture(Optional.empty());
-        }
-        CompletableFuture<Optional<AccountRecord>> future = nameLoads.computeIfAbsent(normalized,
-                ignored -> submit(accountLoader, () -> loadNameFromRepository(normalized),
-                        "account name lookup queue is full"));
-        future.whenComplete((ignoredResult, ignoredError) -> nameLoads.remove(normalized, future));
-        return future;
-    }
-
-    private Optional<AccountRecord> loadNameFromRepository(String normalized) {
-        while (true) {
-            long observedIdentityVersion = accountIdentityVersion.get();
-            try {
-                Optional<AccountRecord> loaded = repository.loadAccountByName(normalized);
-                synchronized (accountIdentityLock) {
-                    Optional<AccountRecord> live = accountRegistry.findSnapshotByName(normalized);
-                    if (live.isPresent()) return live;
-                    if (observedIdentityVersion != accountIdentityVersion.get()) continue;
-                    if (loaded.isEmpty()) {
-                        if (lazyCacheEnabled) missingNames.put(normalized, System.nanoTime());
-                        return Optional.empty();
-                    }
-                    AccountRecord record = prepareLoadedRecord(loaded.get());
-                    if (!accountRegistry.addLoaded(record)) {
-                        return accountRegistry.findSnapshotByName(normalized)
-                                .or(() -> accountRegistry.getSnapshot(record.getId()));
-                    }
-                    missingAccounts.remove(record.getId());
-                    missingNames.remove(normalized);
-                    return accountRegistry.getSnapshot(record.getId());
-                }
-            } catch (SQLException e) {
-                throw new OpenEcoApiException("Failed to load account by name", e);
-            }
-        }
+        return lazyAccountLoader.findByNameAsync(name);
     }
 
     public Map<UUID, String> loadAccountNames(java.util.Collection<UUID> accountIds) throws SQLException {
@@ -360,7 +364,7 @@ public class AccountService {
     }
 
     public <T> CompletableFuture<T> supplyAsync(Supplier<T> supplier) {
-        return submit(integrationExecutor, supplier, "async integration queue is full");
+        return lazyAccountLoader.supplyAsync(supplier);
     }
 
     public boolean isAccountNameCached(String name) {
@@ -368,12 +372,11 @@ public class AccountService {
     }
 
     public boolean isAccountNameKnownMissing(String name) {
-        return name != null && lazyCacheEnabled
-                && isNegativeCached(missingNames, AccountRegistry.normalizeName(name));
+        return lazyAccountLoader.isAccountNameKnownMissing(name);
     }
 
     public CompletableFuture<Optional<AccountRecord>> preloadAccount(UUID id) {
-        return loadAccountAsync(id).thenApply(optional -> optional.map(AccountRecord::snapshot));
+        return lazyAccountLoader.preloadAccount(id);
     }
 
     public interface AccountPin extends AutoCloseable {
@@ -382,51 +385,13 @@ public class AccountService {
     }
 
     public Optional<AccountPin> pinAccount(UUID id) {
-        AccountLease lease = acquireAccountLease(id);
+        AccountLease lease = lazyAccountLoader.acquireAccountLease(id);
         return lease == null ? Optional.empty() : Optional.of(lease::close);
     }
 
     /** Prepares and pins the account before Bukkit admits the player to the server. */
     public PreparedLoginAccount prepareLoginAccount(UUID id, String name) {
-        if (crossServerEnabled) {
-            RefreshStatus refreshStatus = refreshForLogin(id);
-            if (refreshStatus == RefreshStatus.DEFERRED_DIRTY
-                    || refreshStatus == RefreshStatus.DEFERRED_IN_USE
-                    || refreshStatus == RefreshStatus.NAME_CONFLICT) {
-                throw new OpenEcoApiException("Cross-server account refresh did not complete: " + refreshStatus);
-            }
-        }
-
-        Optional<AccountRecord> existing = getAccount(id);
-        LoginAccountStatus status = LoginAccountStatus.READY;
-        if (existing.isEmpty()) {
-            CreateAccountStatus created = createAccountDetailed(id, name);
-            if (created != CreateAccountStatus.CREATED && created != CreateAccountStatus.ALREADY_EXISTS) {
-                throw new OpenEcoApiException("Could not create account for login: " + created);
-            }
-        } else if (!existing.get().getLastKnownName().equals(name)) {
-            RenameAccountStatus renamed = renameAccountDetailed(id, name);
-            if (renamed == RenameAccountStatus.NOT_FOUND) {
-                CreateAccountStatus created = createAccountDetailed(id, name);
-                if (created != CreateAccountStatus.CREATED && created != CreateAccountStatus.ALREADY_EXISTS) {
-                    throw new OpenEcoApiException("Could not restore account for login: " + created);
-                }
-            } else if (renamed != RenameAccountStatus.RENAMED && renamed != RenameAccountStatus.UNCHANGED) {
-                status = LoginAccountStatus.READY_WITH_STALE_NAME;
-                log.warning("Keeping the previous economy account name for " + id
-                        + " because login rename returned " + renamed + '.');
-            }
-        }
-
-        AccountPin pin = pinAccount(id)
-                .orElseThrow(() -> new OpenEcoApiException("Economy account disappeared during login preparation"));
-        try {
-            if (!lazyAccountMode) flushAccountOrThrow(id);
-            return new PreparedLoginAccount(status, pin);
-        } catch (RuntimeException error) {
-            pin.close();
-            throw error;
-        }
+        return syncCoordinator.prepareLoginAccount(id, name);
     }
 
     public record PreparedLoginAccount(LoginAccountStatus status, AccountPin pin) implements AutoCloseable {
@@ -442,64 +407,7 @@ public class AccountService {
     }
 
     public CreateAccountStatus createAccountDetailed(UUID id, String name) {
-        return createAccountDetailed(id, name, false);
-    }
-
-    private CreateAccountStatus createAccountDetailed(UUID id, String name, boolean systemAccount) {
-        String validatedName = sanitizeAccountName(name);
-        if (validatedName == null) {
-            return CreateAccountStatus.INVALID_NAME;
-        }
-
-        AccountCreateEvent createdEvent;
-
-        synchronized (persistenceLock) {
-            if (getOrLoadLiveRecord(id) != null) {
-                return CreateAccountStatus.ALREADY_EXISTS;
-            }
-            if (isNameClaimedByAnotherIncludingPersistence(id, validatedName)) {
-                return CreateAccountStatus.NAME_IN_USE;
-            }
-            EconomyConfigSnapshot currentConfig = config;
-            long now = System.currentTimeMillis();
-            // System accounts must not inject hidden supply through the starting balance.
-            BigDecimal startingBalance = systemAccount ? BigDecimal.ZERO : currentConfig.startingBalance();
-            Map<String, BigDecimal> startingBalances = new HashMap<>();
-            for (CurrencyDefinition currency : currentConfig.currencies().all()) {
-                startingBalances.put(currency.id(),
-                        systemAccount ? BigDecimal.ZERO : currency.startingBalance());
-            }
-            AccountRecord record = new AccountRecord(
-                    id,
-                    validatedName,
-                    currentConfig.currencyId(),
-                    startingBalances,
-                    now,
-                    now,
-                    systemAccount);
-            record.markDirty();
-            synchronized (accountIdentityLock) {
-                if (lazyAccountMode) {
-                    try {
-                        if (!repository.insertAccount(record.snapshot())) return CreateAccountStatus.NAME_IN_USE;
-                        record.clearDirty();
-                    } catch (SQLException e) {
-                        throw new OpenEcoApiException("Failed to create account", e);
-                    }
-                }
-                if (!accountRegistry.create(record)) {
-                    return CreateAccountStatus.NAME_IN_USE;
-                }
-                accountIdentityVersion.incrementAndGet();
-            }
-            missingAccounts.remove(id);
-            missingNames.remove(AccountRegistry.normalizeName(validatedName));
-            markAllLeaderboardsDirty();
-            createdEvent = new AccountCreateEvent(id, validatedName, startingBalance);
-        }
-
-        eventDispatcher.dispatchNotification(createdEvent);
-        return CreateAccountStatus.CREATED;
+        return lifecycleManager.createAccountDetailed(id, name);
     }
 
     /**
@@ -508,53 +416,7 @@ public class AccountService {
      * @return true when tax can be routed to the treasury
      */
     public boolean ensureTreasuryAccount() {
-        EconomyConfigSnapshot currentConfig = config;
-        if (currentConfig.taxDestination() != TaxDestination.TREASURY) {
-            return false;
-        }
-        try {
-            return ensureTreasuryAccount(currentConfig);
-        } catch (OpenEcoApiException error) {
-            // Fail open: a storage problem must not prevent the server from starting; pay tax is
-            // burned until the treasury can be prepared.
-            log.warning("Could not prepare the treasury account: " + error.getMessage()
-                    + ". Pay tax will be burned until this is resolved.");
-            return false;
-        }
-    }
-
-    private boolean ensureTreasuryAccount(EconomyConfigSnapshot currentConfig) {
-        String name = currentConfig.treasuryAccountName();
-        Optional<AccountRecord> existing = getAccount(TREASURY_ACCOUNT_ID);
-        if (existing.isPresent()) {
-            AccountRecord record = existing.get();
-            if (!record.isSystemAccount()) {
-                log.warning("Cannot use the treasury account: id " + TREASURY_ACCOUNT_ID
-                        + " belongs to the non-system account '" + record.getLastKnownName() + "'.");
-                return false;
-            }
-            if (!record.getLastKnownName().equals(name)) {
-                RenameAccountStatus status = renameAccountDetailed(TREASURY_ACCOUNT_ID, name, true);
-                if (status != RenameAccountStatus.RENAMED && status != RenameAccountStatus.UNCHANGED) {
-                    log.warning("Could not rename the treasury account to '" + name + "': " + status
-                            + ". Keeping '" + record.getLastKnownName() + "'.");
-                    return true;
-                }
-            }
-            return true;
-        }
-
-        CreateAccountStatus status = createAccountDetailed(TREASURY_ACCOUNT_ID, name, true);
-        if (status != CreateAccountStatus.CREATED && status != CreateAccountStatus.ALREADY_EXISTS) {
-            log.warning("Could not create the treasury account '" + name + "': " + status
-                    + ". Pay tax will be burned until this is resolved.");
-            return false;
-        }
-        if (!lazyAccountMode && !flushAccount(TREASURY_ACCOUNT_ID)) {
-            log.warning("Treasury account was created but could not be written to storage yet.");
-        }
-        log.info("Treasury account ready: '" + name + "' (" + TREASURY_ACCOUNT_ID + ").");
-        return true;
+        return lifecycleManager.ensureTreasuryAccount();
     }
 
     /** Updates name in memory; marks dirty so the new name is flushed to DB. */
@@ -564,91 +426,7 @@ public class AccountService {
     }
 
     public RenameAccountStatus renameAccountDetailed(UUID id, String newName) {
-        return renameAccountDetailed(id, newName, false);
-    }
-
-    private RenameAccountStatus renameAccountDetailed(UUID id, String newName, boolean allowSystemAccount) {
-        String validatedName = sanitizeAccountName(newName);
-        if (validatedName == null) {
-            return RenameAccountStatus.INVALID_NAME;
-        }
-
-        AccountRenameEvent event;
-
-        synchronized (persistenceLock) {
-            AccountRecord record = getOrLoadLiveRecord(id);
-            if (record == null) return RenameAccountStatus.NOT_FOUND;
-
-            synchronized (record) {
-                if (!hasLiveRecord(id, record)) {
-                    return RenameAccountStatus.NOT_FOUND;
-                }
-                if (record.isSystemAccount() && !allowSystemAccount) {
-                    return RenameAccountStatus.PROTECTED;
-                }
-
-                String oldName = record.getLastKnownName();
-                if (oldName.equals(validatedName)) {
-                    return RenameAccountStatus.UNCHANGED;
-                }
-
-                if (isNameClaimedByAnotherIncludingPersistence(id, validatedName)) {
-                    return RenameAccountStatus.NAME_IN_USE;
-                }
-
-                event = new AccountRenameEvent(id, oldName, validatedName);
-            }
-        }
-
-        eventDispatcher.dispatch(event);
-        if (event.isCancelled()) {
-            return RenameAccountStatus.CANCELLED;
-        }
-
-        synchronized (persistenceLock) {
-            AccountRecord record = getOrLoadLiveRecord(id);
-            if (record == null) return RenameAccountStatus.NOT_FOUND;
-
-            synchronized (accountIdentityLock) {
-                synchronized (record) {
-                    if (!hasLiveRecord(id, record)) {
-                        return RenameAccountStatus.NOT_FOUND;
-                    }
-                    if (record.isSystemAccount() && !allowSystemAccount) {
-                        return RenameAccountStatus.PROTECTED;
-                    }
-
-                    String currentName = record.getLastKnownName();
-                    if (currentName.equals(validatedName)) {
-                        return RenameAccountStatus.UNCHANGED;
-                    }
-
-                    if (isNameClaimedByAnotherIncludingPersistence(id, validatedName)) {
-                        return RenameAccountStatus.NAME_IN_USE;
-                    }
-
-                    boolean wasDirty = record.isDirty();
-                    if (lazyAccountMode) {
-                        try {
-                            if (!repository.renameAccount(id, validatedName, System.currentTimeMillis())) {
-                                return RenameAccountStatus.NAME_IN_USE;
-                            }
-                        } catch (SQLException e) {
-                            throw new OpenEcoApiException("Failed to rename account", e);
-                        }
-                    }
-                    if (!accountRegistry.rename(record, validatedName)) {
-                        return RenameAccountStatus.NAME_IN_USE;
-                    }
-                    accountIdentityVersion.incrementAndGet();
-                    if (lazyAccountMode && !wasDirty) record.clearDirty();
-                }
-                missingNames.remove(AccountRegistry.normalizeName(validatedName));
-                markAllLeaderboardsDirty();
-            }
-        }
-        eventDispatcher.dispatchNotification(new AccountRenamedEvent(id, event.getOldName(), validatedName));
-        return RenameAccountStatus.RENAMED;
+        return lifecycleManager.renameAccountDetailed(id, newName);
     }
 
     public boolean deleteAccount(UUID id) {
@@ -656,77 +434,7 @@ public class AccountService {
     }
 
     public DeleteAccountStatus deleteAccountDetailed(UUID id) {
-        return deleteAccountDetailed(id, false);
-    }
-
-    private DeleteAccountStatus deleteAccountDetailed(UUID id, boolean allowSystemAccount) {
-        AccountDeleteEvent event;
-
-        synchronized (persistenceLock) {
-            AccountRecord record = getOrLoadLiveRecord(id);
-            if (record == null) return DeleteAccountStatus.NOT_FOUND;
-
-            synchronized (record) {
-                if (!hasLiveRecord(id, record)) {
-                    return DeleteAccountStatus.NOT_FOUND;
-                }
-                if (record.isSystemAccount() && !allowSystemAccount) {
-                    return DeleteAccountStatus.PROTECTED;
-                }
-                event = new AccountDeleteEvent(id, record.getLastKnownName(), record.getBalance());
-            }
-        }
-
-        eventDispatcher.dispatch(event);
-        if (event.isCancelled()) {
-            return DeleteAccountStatus.FAILED;
-        }
-
-        // flushLock serializes the destructive phase with autosave: without it, a flush that
-        // snapshotted this record before it was removed could upsert the row after
-        // repository.delete() and resurrect the deleted account.
-        synchronized (flushLock) {
-            synchronized (persistenceLock) {
-                AccountRecord record = getOrLoadLiveRecord(id);
-                if (record == null) return DeleteAccountStatus.NOT_FOUND;
-                Long previousPayTime;
-
-                synchronized (accountIdentityLock) {
-                    synchronized (record) {
-                        if (!hasLiveRecord(id, record)) {
-                            return DeleteAccountStatus.NOT_FOUND;
-                        }
-                        if (record.isSystemAccount() && !allowSystemAccount) {
-                            return DeleteAccountStatus.PROTECTED;
-                        }
-                        if (!accountRegistry.remove(id, record)) {
-                            return DeleteAccountStatus.FAILED;
-                        }
-                        previousPayTime = lastPayTime.remove(id);
-                    }
-
-                    if (!transactionHistoryService.waitForDrain()) {
-                        restoreDeletedAccount(id, record, previousPayTime);
-                        return DeleteAccountStatus.FAILED;
-                    }
-
-                    try {
-                        repository.delete(id);
-                    } catch (SQLException e) {
-                        restoreDeletedAccount(id, record, previousPayTime);
-                        log.severe("Failed to delete account " + id + ": " + e.getMessage());
-                        return DeleteAccountStatus.FAILED;
-                    }
-                    accountIdentityVersion.incrementAndGet();
-                }
-                markAllLeaderboardsDirty();
-            }
-        }
-        // Dispatched outside persistenceLock: an off-main dispatch blocks for the primary
-        // thread, and holding the lock while doing so can stall every login and account
-        // creation behind it.
-        eventDispatcher.dispatchNotification(new AccountDeletedEvent(id, event.getPlayerName(), event.getBalance()));
-        return DeleteAccountStatus.DELETED;
+        return lifecycleManager.deleteAccountDetailed(id);
     }
 
     public Map<UUID, String> getUUIDNameMap() {
@@ -771,7 +479,7 @@ public class AccountService {
 
     public BigDecimal getBalance(UUID id, String currencyId) {
         String resolvedCurrencyId = resolveCurrencyIdOrFallback(currencyId);
-        try (AccountLease lease = acquireAccountLease(id)) {
+        try (AccountLease lease = lazyAccountLoader.acquireAccountLease(id)) {
             return lease == null ? BigDecimal.ZERO : lease.record().getBalance(resolvedCurrencyId);
         }
     }
@@ -781,7 +489,10 @@ public class AccountService {
     }
 
     public boolean has(UUID id, String currencyId, BigDecimal amount) {
-        if (amount.compareTo(BigDecimal.ZERO) < 0) {
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) < 0) {
+            return false;
+        }
+        if (!AmountBounds.fitsIntegerBudgetQuick(amount)) {
             return false;
         }
 
@@ -795,7 +506,7 @@ public class AccountService {
             return false;
         }
 
-        try (AccountLease lease = acquireAccountLease(id)) {
+        try (AccountLease lease = lazyAccountLoader.acquireAccountLease(id)) {
             return lease != null && lease.record().getBalance(currency.id()).compareTo(scaled) >= 0;
         }
     }
@@ -1081,7 +792,7 @@ public class AccountService {
     // ── Account freeze ────────────────────────────────────────────────────────
 
     public boolean freezeAccount(UUID id) {
-        try (AccountLease lease = acquireAccountLease(id)) {
+        try (AccountLease lease = lazyAccountLoader.acquireAccountLease(id)) {
             if (lease == null) return false;
             AccountRecord record = lease.record();
             synchronized (record) {
@@ -1094,7 +805,7 @@ public class AccountService {
     }
 
     public boolean unfreezeAccount(UUID id) {
-        try (AccountLease lease = acquireAccountLease(id)) {
+        try (AccountLease lease = lazyAccountLoader.acquireAccountLease(id)) {
             if (lease == null) return false;
             AccountRecord record = lease.record();
             synchronized (record) {
@@ -1107,7 +818,7 @@ public class AccountService {
     }
 
     public boolean isFrozen(UUID id) {
-        try (AccountLease lease = acquireAccountLease(id)) {
+        try (AccountLease lease = lazyAccountLoader.acquireAccountLease(id)) {
             return lease != null && lease.record().isFrozen();
         }
     }
@@ -1189,7 +900,7 @@ public class AccountService {
         return maxBalance != null ? format(maxBalance, currencyId) : null;
     }
 
-    // ── Flush ─────────────────────────────────────────────────────────────────
+    // ── Flush & cross-server sync ─────────────────────────────────────────────
 
     /**
      * Flushes all dirty records to the database. Thread-safe: takes a snapshot
@@ -1202,87 +913,7 @@ public class AccountService {
      * @return true when every dirty record reached storage
      */
     public boolean flushDirty() {
-        synchronized (flushLock) {
-            List<AccountRecord> snapshots = collectDirtySnapshots();
-            if (snapshots.isEmpty()) return true;
-
-            if (!transactionHistoryService.waitForDrain()) {
-                log.warning("Skipping balance flush because pending transaction writes did not drain in time.");
-                markDirty(snapshots);
-                return false;
-            }
-
-            List<AccountRecord> failed = persist(snapshots);
-            if (!failed.isEmpty()) {
-                markDirty(failed);
-                return false;
-            }
-            return true;
-        }
-    }
-
-    /** Snapshots every dirty record and clears its flag. Safe: no JDBC under the lock. */
-    private List<AccountRecord> collectDirtySnapshots() {
-        List<AccountRecord> snapshots = new ArrayList<>();
-        synchronized (persistenceLock) {
-            for (AccountRecord record : accountRegistry.liveRecords()) {
-                if (!record.isDirty()) continue;
-                AccountRecord snap;
-                synchronized (record) {
-                    if (!record.isDirty()) continue;
-                    snap = record.snapshot();
-                    record.clearDirty();
-                }
-                snapshots.add(snap);
-            }
-        }
-        return snapshots;
-    }
-
-    /**
-     * Writes the batch, degrading to per-record writes when the batch is rejected.
-     *
-     * @return the records that could not be written; empty when the batch succeeded
-     */
-    private List<AccountRecord> persist(List<AccountRecord> snapshots) {
-        try {
-            repository.upsertBatch(snapshots);
-            snapshots.forEach(snapshot -> blockedAccounts.remove(snapshot.getId()));
-            return List.of();
-        } catch (SQLException batchFailure) {
-            return persistIndividually(snapshots, batchFailure);
-        }
-    }
-
-    private List<AccountRecord> persistIndividually(List<AccountRecord> snapshots, SQLException batchFailure) {
-        List<AccountRecord> failed = new ArrayList<>();
-        for (AccountRecord snapshot : snapshots) {
-            try {
-                repository.upsertBatch(List.of(snapshot));
-                blockedAccounts.remove(snapshot.getId());
-            } catch (SQLException single) {
-                failed.add(snapshot);
-                reportBlockedAccount(snapshot, single, batchFailure);
-            }
-        }
-        return failed;
-    }
-
-    private void reportBlockedAccount(AccountRecord snapshot, SQLException cause, SQLException batchFailure) {
-        if (!blockedAccounts.add(snapshot.getId())) return;
-        log.severe("Economy account " + snapshot.getId() + " ('" + snapshot.getLastKnownName()
-                + "') cannot be written to storage and will be retried on every autosave cycle.");
-        log.severe("  cause       : " + cause.getMessage());
-        log.severe("  batch cause : " + batchFailure.getMessage());
-        log.severe("  remedy      : /eco set " + snapshot.getLastKnownName()
-                + " <amount> to bring the value back into the supported range.");
-    }
-
-    private void markDirty(List<AccountRecord> snapshots) {
-        for (AccountRecord snapshot : snapshots) {
-            AccountRecord live = accountRegistry.getLiveRecord(snapshot.getId());
-            if (live != null) live.markDirty();
-        }
+        return persistenceManager.flushDirty();
     }
 
     /**
@@ -1296,73 +927,7 @@ public class AccountService {
      * @return true when the balance reached storage
      */
     public boolean flushAccount(UUID id) {
-        try {
-            flushAccountOrThrow(id);
-            return true;
-        } catch (OpenEcoApiException error) {
-            log.warning("Cross-server flush failed for " + id + ": " + error.getMessage());
-            return false;
-        }
-    }
-
-    private RefreshStatus refreshForLogin(UUID id) {
-        RefreshStatus status = RefreshStatus.FAILED;
-        for (int attempt = 0; attempt < 3; attempt++) {
-            status = refreshAccountOrThrow(id);
-            if (status != RefreshStatus.DEFERRED_IN_USE && status != RefreshStatus.DEFERRED_DIRTY) {
-                return status;
-            }
-            if (attempt < 2) {
-                try {
-                    Thread.sleep(25L);
-                } catch (InterruptedException error) {
-                    Thread.currentThread().interrupt();
-                    throw new OpenEcoApiException("Interrupted while waiting to refresh login account", error);
-                }
-            }
-        }
-        return status;
-    }
-
-    private void flushAccountOrThrow(UUID id) {
-        // Waits for any in-flight flush: a clean flag may only mean another thread is still
-        // writing this record, so "not dirty" is not proof that it reached storage.
-        synchronized (flushLock) {
-            flushAccountLocked(id);
-        }
-    }
-
-    private void flushAccountLocked(UUID id) {
-        synchronized (persistenceLock) {
-            AccountRecord live = accountRegistry.getLiveRecord(id);
-            if (live == null) return;
-            AccountRecord snap;
-            synchronized (live) {
-                if (!live.isDirty()) return;
-                snap = live.snapshot();
-                live.clearDirty();
-            }
-
-            if (!transactionHistoryService.waitForDrain()) {
-                log.warning("Skipping cross-server flush for " + id
-                        + " because pending transaction writes did not drain in time.");
-                AccountRecord current = accountRegistry.getLiveRecord(id);
-                if (current != null) {
-                    current.markDirty();
-                }
-                throw new OpenEcoApiException("Pending transaction writes did not drain in time");
-            }
-
-            try {
-                repository.upsertBatch(List.of(snap));
-            } catch (SQLException e) {
-                AccountRecord current = accountRegistry.getLiveRecord(id);
-                if (current != null) {
-                    current.markDirty();
-                }
-                throw new OpenEcoApiException("Failed to flush account " + id, e);
-            }
-        }
+        return persistenceManager.flushAccount(id);
     }
 
     /**
@@ -1370,160 +935,19 @@ public class AccountService {
      * Intended for cross-server use: call async when a player connects from another server.
      */
     public RefreshStatus refreshAccount(UUID id) {
-        try {
-            return refreshAccountOrThrow(id);
-        } catch (OpenEcoApiException error) {
-            log.warning("Cross-server refresh failed for " + id + ": " + error.getMessage());
-            return RefreshStatus.FAILED;
-        }
-    }
-
-    private RefreshStatus refreshAccountOrThrow(UUID id) {
-        // The DB read and the apply must be serialized with flushes: a flush clears the dirty
-        // flag before it writes, so a refresh that read the pre-flush value would pass the
-        // dirty check and silently overwrite the newer balance. flushLock gives the same
-        // guarantee flushAccountOrThrow already relies on ("a clean flag is not proof that the
-        // write reached storage").
-        synchronized (flushLock) {
-            return refreshAccountLocked(id);
-        }
-    }
-
-    private RefreshStatus refreshAccountLocked(UUID id) {
-        try {
-            while (true) {
-                long observedIdentityVersion = accountIdentityVersion.get();
-                Optional<AccountRecord> fresh = repository.loadAccount(id);
-                if (fresh.isEmpty()) {
-                    synchronized (persistenceLock) {
-                        synchronized (accountIdentityLock) {
-                            if (observedIdentityVersion != accountIdentityVersion.get()) continue;
-                            AccountRecord live = accountRegistry.getLiveRecord(id);
-                            if (live == null) return RefreshStatus.REMOTE_MISSING;
-                            synchronized (live) {
-                                if (live.isDirty()) {
-                                    log.info("Cross-server deletion refresh deferred for " + id
-                                            + " because the local account is dirty.");
-                                    return RefreshStatus.DEFERRED_DIRTY;
-                                }
-                                if (accountRegistry.hasActiveLease(id)) {
-                                    log.info("Cross-server deletion refresh deferred for " + id
-                                            + " because the local account is in use.");
-                                    return RefreshStatus.DEFERRED_IN_USE;
-                                }
-                                if (accountRegistry.remove(id, live)) {
-                                    accountIdentityVersion.incrementAndGet();
-                                    if (lazyCacheEnabled) missingAccounts.put(id, System.nanoTime());
-                                    markAllLeaderboardsDirty();
-                                }
-                            }
-                        }
-                    }
-                    return RefreshStatus.REMOTE_MISSING;
-                }
-                AccountRecord freshRecord = fresh.get();
-                alignLoadedRecordCurrencies(freshRecord, config);
-
-                synchronized (persistenceLock) {
-                    synchronized (accountIdentityLock) {
-                        if (observedIdentityVersion != accountIdentityVersion.get()) continue;
-                        AccountRecord live = accountRegistry.getLiveRecord(id);
-                        if (live != null) {
-                            synchronized (live) {
-                                if (live.isDirty()) {
-                                    log.info("Cross-server refresh skipped for " + id
-                                            + " because the in-memory account is dirty.");
-                                    return RefreshStatus.DEFERRED_DIRTY;
-                                }
-                                if (accountRegistry.hasActiveLease(id)) {
-                                    log.info("Cross-server refresh skipped for " + id
-                                            + " because the in-memory account is in use.");
-                                    return RefreshStatus.DEFERRED_IN_USE;
-                                }
-                                if (!accountRegistry.refreshInPlace(freshRecord)) {
-                                    logRefreshNameConflict(id, freshRecord);
-                                    return RefreshStatus.NAME_CONFLICT;
-                                }
-                            }
-                        } else if (!accountRegistry.refreshInPlace(freshRecord)) {
-                            logRefreshNameConflict(id, freshRecord);
-                            return RefreshStatus.NAME_CONFLICT;
-                        }
-                        accountIdentityVersion.incrementAndGet();
-                    }
-                }
-                markAllLeaderboardsDirty();
-                return RefreshStatus.REFRESHED;
-            }
-        } catch (SQLException e) {
-            throw new OpenEcoApiException("Failed to refresh account " + id, e);
-        }
-    }
-
-    private void logRefreshNameConflict(UUID id, AccountRecord freshRecord) {
-        log.warning("Cross-server refresh skipped for " + id
-                + " because refreshed account name '" + freshRecord.getLastKnownName()
-                + "' is already claimed by another in-memory account.");
+        return syncCoordinator.refreshAccount(id);
     }
 
     public void shutdown() {
-        shutdownExecutor(integrationExecutor);
-        shutdownExecutor(accountLoader);
+        lazyAccountLoader.shutdown();
         transactionHistoryService.shutdown();
         flushDirty();
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    private @Nullable AccountRecord getOrLoadLiveRecord(UUID id) {
-        AccountRecord cached = accountRegistry.getLiveRecord(id);
-        if (cached != null || !lazyAccountMode) return cached;
-        if (lazyCacheEnabled && isNegativeCached(missingAccounts, id)) return null;
-        try {
-            return loadAccountAsync(id).join().orElse(null);
-        } catch (CompletionException e) {
-            Throwable cause = e.getCause();
-            throw new OpenEcoApiException("Failed to load account " + id, cause != null ? cause : e);
-        }
-    }
-
-    private @Nullable AccountLease acquireAccountLease(UUID id) {
-        while (true) {
-            AccountRecord record = getOrLoadLiveRecord(id);
-            if (record == null) return null;
-            AccountLease lease = accountRegistry.tryAcquireLease(id, record);
-            if (lease != null) return lease;
-        }
-    }
-
-    private boolean isNameClaimedByAnotherIncludingPersistence(UUID id, String name) {
-        if (accountRegistry.isNameClaimedByAnother(id, name)) {
-            return true;
-        }
-        if (!lazyAccountMode) return false;
-        try {
-            return repository.isNameClaimedByAnother(id, AccountRegistry.normalizeName(name));
-        } catch (SQLException e) {
-            throw new OpenEcoApiException("Failed to validate account name", e);
-        }
-    }
-
     private void logTransaction(TransactionEntry entry) {
         transactionHistoryService.log(entry);
-    }
-
-    private boolean hasLiveRecord(UUID id, AccountRecord record) {
-        return accountRegistry.isLive(id, record);
-    }
-
-    private void restoreDeletedAccount(UUID id, AccountRecord record, Long previousPayTime) {
-        accountRegistry.restore(record);
-        if (previousPayTime != null) {
-            lastPayTime.put(id, previousPayTime);
-        } else {
-            lastPayTime.remove(id);
-        }
-        markAllLeaderboardsDirty();
     }
 
     private void markAllLeaderboardsDirty() {
@@ -1545,115 +969,13 @@ public class AccountService {
     }
 
     public void maintainAccountCache() {
-        if (!lazyAccountMode) return;
-        int evicted;
-        // Every path that clears a record's dirty flag runs under flushLock, so holding it
-        // here means an evictable record was truly persisted; otherwise a flush that already
-        // snapshotted the record could lose the write when the record leaves the registry.
-        synchronized (flushLock) {
-            synchronized (persistenceLock) {
-                long expiry = lazyCacheEnabled ? lazyCacheExpireNanos : 0L;
-                int maximumSize = lazyCacheEnabled ? lazyCacheMaximumSize : 0;
-                evicted = accountRegistry.evict(expiry, maximumSize);
-            }
-        }
-        long cutoff = System.nanoTime() - NEGATIVE_CACHE_TTL_NANOS;
-        missingAccounts.entrySet().removeIf(entry -> entry.getValue() < cutoff);
-        missingNames.entrySet().removeIf(entry -> entry.getValue() < cutoff);
-        if (evicted > 0) log.fine("Evicted " + evicted + " inactive economy accounts from cache.");
-    }
-
-    private CompletableFuture<Optional<AccountRecord>> loadAccountAsync(UUID id) {
-        AccountRecord cached = accountRegistry.getLiveRecord(id);
-        if (cached != null) return CompletableFuture.completedFuture(Optional.of(cached));
-        if (lazyCacheEnabled && isNegativeCached(missingAccounts, id)) {
-            return CompletableFuture.completedFuture(Optional.empty());
-        }
-        CompletableFuture<Optional<AccountRecord>> future = accountLoads.computeIfAbsent(id,
-                ignored -> submit(accountLoader, () -> {
-            while (true) {
-                long observedIdentityVersion = accountIdentityVersion.get();
-                try {
-                    Optional<AccountRecord> loaded = repository.loadAccount(id);
-                    synchronized (accountIdentityLock) {
-                        AccountRecord live = accountRegistry.getLiveRecord(id);
-                        if (live != null) return Optional.of(live);
-                        if (observedIdentityVersion != accountIdentityVersion.get()) continue;
-                        if (loaded.isEmpty()) {
-                            if (lazyCacheEnabled) missingAccounts.put(id, System.nanoTime());
-                            return Optional.<AccountRecord>empty();
-                        }
-                        AccountRecord record = prepareLoadedRecord(loaded.get());
-                        if (!accountRegistry.addLoaded(record)) {
-                            return Optional.ofNullable(accountRegistry.getLiveRecord(id));
-                        }
-                        missingAccounts.remove(id);
-                        missingNames.remove(AccountRegistry.normalizeName(record.getLastKnownName()));
-                        return Optional.of(record);
-                    }
-                } catch (SQLException e) {
-                    throw new CompletionException(e);
-                }
-            }
-        }, "account load queue is full"));
-        future.whenComplete((ignoredResult, ignoredError) -> accountLoads.remove(id, future));
-        return future;
-    }
-
-    private static ExecutorService boundedExecutor(String threadName, int queueCapacity) {
-        return new ThreadPoolExecutor(
-                4,
-                4,
-                0L,
-                TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<>(queueCapacity),
-                runnable -> {
-                    Thread thread = new Thread(runnable, threadName);
-                    thread.setDaemon(true);
-                    return thread;
-                },
-                new ThreadPoolExecutor.AbortPolicy());
-    }
-
-    private static <T> CompletableFuture<T> submit(
-            ExecutorService executor, Supplier<T> supplier, String rejectionMessage) {
-        CompletableFuture<T> future = new CompletableFuture<>();
-        try {
-            executor.execute(() -> {
-                try {
-                    future.complete(supplier.get());
-                } catch (Throwable error) {
-                    future.completeExceptionally(error);
-                }
-            });
-        } catch (RejectedExecutionException error) {
-            future.completeExceptionally(new OpenEcoApiException(rejectionMessage, error));
-        }
-        return future;
-    }
-
-    private static void shutdownExecutor(ExecutorService executor) {
-        executor.shutdown();
-        try {
-            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) executor.shutdownNow();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            executor.shutdownNow();
-        }
+        lazyAccountLoader.maintainAccountCache();
     }
 
     private AccountRecord prepareLoadedRecord(AccountRecord record) throws SQLException {
         validateLoadedName(record);
         if (alignLoadedRecordCurrencies(record, config)) record.markDirty();
         return record;
-    }
-
-    private static <K> boolean isNegativeCached(ConcurrentHashMap<K, Long> cache, K key) {
-        Long cachedAt = cache.get(key);
-        if (cachedAt == null) return false;
-        if (System.nanoTime() - cachedAt < NEGATIVE_CACHE_TTL_NANOS) return true;
-        cache.remove(key, cachedAt);
-        return false;
     }
 
     private void syncConfiguredCurrencies(EconomyConfigSnapshot configSnapshot) {
@@ -1673,20 +995,8 @@ public class AccountService {
         return changed;
     }
 
-    private static String sanitizeAccountName(String name) {
-        if (name == null) {
-            return null;
-        }
-
-        String trimmed = name.trim();
-        if (trimmed.isEmpty() || trimmed.length() > AccountRecord.MAX_NAME_LENGTH) {
-            return null;
-        }
-        return trimmed;
-    }
-
     private static void validateLoadedName(AccountRecord record) throws SQLException {
-        String sanitized = sanitizeAccountName(record.getLastKnownName());
+        String sanitized = AccountLifecycleManager.sanitizeAccountName(record.getLastKnownName());
         if (sanitized == null || !sanitized.equals(record.getLastKnownName())) {
             throw new SQLException("Invalid stored account name for " + record.getId()
                     + ": '" + record.getLastKnownName() + "'. Resolve invalid names before starting openeco.");

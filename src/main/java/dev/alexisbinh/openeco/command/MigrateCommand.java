@@ -52,22 +52,66 @@ public final class MigrateCommand implements TabExecutor {
      */
     private static final String UNKNOWN_ERROR = "unknown error";
     private static final String MYSQL_TO_SQLITE = "mysqltosqlite";
+    private static final String VAULT_SOURCE = "vault";
     private static final List<String> STORAGE_SOURCES = List.of(SQLITE_TO_MYSQL, MYSQL_TO_SQLITE);
     private static final List<String> FLAGS = List.of("--scan", "--dry-run", "--overwrite");
+
+    interface MigrationBridge {
+        boolean isAvailable();
+        List<String> sourceIds();
+        void sendSourceList(CommandSender sender) throws ReflectiveOperationException;
+        void scan(CommandSender sender, String sourceId) throws ReflectiveOperationException;
+        void migrate(CommandSender sender, String sourceId, boolean dryRun, boolean overwrite)
+                throws ReflectiveOperationException;
+    }
+
+    private static final MigrationBridge DEFAULT_BRIDGE = new MigrationBridge() {
+        @Override
+        public boolean isAvailable() {
+            return EconomyMigrationInvoker.isAvailable();
+        }
+
+        @Override
+        public List<String> sourceIds() {
+            return EconomyMigrationInvoker.sourceIds();
+        }
+
+        @Override
+        public void sendSourceList(CommandSender sender) throws ReflectiveOperationException {
+            EconomyMigrationInvoker.sendSourceList(sender);
+        }
+
+        @Override
+        public void scan(CommandSender sender, String sourceId) throws ReflectiveOperationException {
+            EconomyMigrationInvoker.scan(sender, sourceId);
+        }
+
+        @Override
+        public void migrate(CommandSender sender, String sourceId, boolean dryRun, boolean overwrite)
+                throws ReflectiveOperationException {
+            EconomyMigrationInvoker.migrate(sender, sourceId, dryRun, overwrite);
+        }
+    };
 
     private final OpenEcoPlugin plugin;
     private final AccountService service;
     private final Messages messages;
-    private final AtomicBoolean storageMigrationRunning = new AtomicBoolean();
+    private final MigrationBridge bridge;
+    private final AtomicBoolean migrationRunning = new AtomicBoolean();
 
     public MigrateCommand(OpenEcoPlugin plugin, AccountService service) {
         this(plugin, service, plugin != null ? plugin.getMessages() : null);
     }
 
     public MigrateCommand(OpenEcoPlugin plugin, AccountService service, Messages messages) {
+        this(plugin, service, messages, DEFAULT_BRIDGE);
+    }
+
+    MigrateCommand(OpenEcoPlugin plugin, AccountService service, Messages messages, MigrationBridge bridge) {
         this.plugin = plugin;
         this.service = service;
         this.messages = messages;
+        this.bridge = bridge;
     }
 
     @Override
@@ -102,7 +146,7 @@ public final class MigrateCommand implements TabExecutor {
             return handleStorageAsync(sender, source, scan, dryRun, overwrite);
         }
 
-        if (!EconomyMigrationInvoker.isAvailable()) {
+        if (!bridge.isAvailable()) {
             sender.sendMessage(MM.deserialize("<red>Economy plugin import requires the <white>OpenEcoMigrator <red>addon."));
             sender.sendMessage(MM.deserialize(
                     "<gray>Storage migration: <white>/<label> sqlitetomysql <gray>or <white>/<label> mysqltosqlite",
@@ -110,17 +154,53 @@ public final class MigrateCommand implements TabExecutor {
             return true;
         }
 
+        // Vault providers frequently require main-thread access, so only Vault runs synchronously;
+        // file and SQLite readers run on the async scheduler to avoid stalling ticks.
+        if (VAULT_SOURCE.equals(source)) {
+            if (!migrationRunning.compareAndSet(false, true)) {
+                sender.sendMessage(MM.deserialize("<red>A migration is already running."));
+                return true;
+            }
+            try {
+                runEconomyMigration(sender, source, scan, dryRun, overwrite, false);
+            } finally {
+                migrationRunning.set(false);
+            }
+            return true;
+        }
+
+        if (!migrationRunning.compareAndSet(false, true)) {
+            sender.sendMessage(MM.deserialize("<red>A migration is already running."));
+            return true;
+        }
+        sender.sendMessage(MM.deserialize("<gray>Economy migration started; the result will be reported when it finishes."));
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            try {
+                runEconomyMigration(sender, source, scan, dryRun, overwrite, true);
+            } finally {
+                migrationRunning.set(false);
+            }
+        });
+        return true;
+    }
+
+    private void runEconomyMigration(CommandSender sender, String source, boolean scan,
+                                     boolean dryRun, boolean overwrite, boolean async) {
         try {
             if (scan) {
-                EconomyMigrationInvoker.scan(sender, source);
+                bridge.scan(sender, source);
             } else {
-                EconomyMigrationInvoker.migrate(sender, source, dryRun, overwrite);
+                bridge.migrate(sender, source, dryRun, overwrite);
             }
-        } catch (ReflectiveOperationException e) {
-            sender.sendMessage(migrationFailed(rootMessage(e)));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Component failure = migrationFailed(rootMessage(e));
+            if (async) {
+                reply(sender, failure);
+            } else {
+                sender.sendMessage(failure);
+            }
             plugin.getLogger().warning("Economy migration failed: " + rootMessage(e));
         }
-        return true;
     }
 
     /**
@@ -130,8 +210,8 @@ public final class MigrateCommand implements TabExecutor {
      */
     private boolean handleStorageAsync(CommandSender sender, String source,
                                        boolean scan, boolean dryRun, boolean overwrite) {
-        if (!storageMigrationRunning.compareAndSet(false, true)) {
-            sender.sendMessage(MM.deserialize("<red>A storage migration is already running."));
+        if (!migrationRunning.compareAndSet(false, true)) {
+            sender.sendMessage(MM.deserialize("<red>A migration is already running."));
             return true;
         }
         sender.sendMessage(MM.deserialize("<gray>Storage migration started; the result will be reported when it finishes."));
@@ -139,7 +219,7 @@ public final class MigrateCommand implements TabExecutor {
             try {
                 handleStorage(sender, source, scan, dryRun, overwrite);
             } finally {
-                storageMigrationRunning.set(false);
+                migrationRunning.set(false);
             }
         });
         return true;
@@ -328,9 +408,9 @@ public final class MigrateCommand implements TabExecutor {
                 Placeholder.unparsed("label", label)));
         sender.sendMessage(MM.deserialize("<gray>Flags: <white>--scan <gray>preview, <white>--dry-run <gray>preview import, <white>--overwrite <gray>replace target data"));
         sender.sendMessage(MM.deserialize("<gray>Storage: <white>sqlitetomysql<gray>, <white>mysqltosqlite"));
-        if (EconomyMigrationInvoker.isAvailable()) {
+        if (bridge.isAvailable()) {
             try {
-                EconomyMigrationInvoker.sendSourceList(sender);
+                bridge.sendSourceList(sender);
             } catch (ReflectiveOperationException ignored) {
                 sender.sendMessage(MM.deserialize("<gray>Economy sources: <dark_gray>(OpenEcoMigrator failed to list sources)"));
             }
@@ -348,8 +428,8 @@ public final class MigrateCommand implements TabExecutor {
         }
         if (args.length == 1) {
             List<String> options = new ArrayList<>(STORAGE_SOURCES);
-            if (EconomyMigrationInvoker.isAvailable()) {
-                options.addAll(EconomyMigrationInvoker.sourceIds());
+            if (bridge.isAvailable()) {
+                options.addAll(bridge.sourceIds());
             }
             return filterPrefix(options, args[0]);
         }

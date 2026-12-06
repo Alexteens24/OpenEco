@@ -203,4 +203,21 @@ class OpenEcoLegacyEconomyProviderTest {
         assertTrue(provider.createPlayerAccount(player, "world"));
         verify(service, org.mockito.Mockito.times(2)).createAccount(playerId, "Alice");
     }
+
+    @Test
+    void nonFiniteAmountsFailCleanlyWithoutThrowing() {
+        when(service.format(BigDecimal.ZERO)).thenReturn("$0.00");
+
+        for (double bad : new double[]{Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+            assertEquals("$0.00", provider.format(bad));
+            assertFalse(provider.has("Alice", bad));
+            assertFalse(provider.has(player, bad));
+            assertEquals(EconomyResponse.ResponseType.FAILURE, provider.depositPlayer("Alice", bad).type);
+            assertEquals(EconomyResponse.ResponseType.FAILURE, provider.depositPlayer(player, bad).type);
+            assertEquals(EconomyResponse.ResponseType.FAILURE, provider.withdrawPlayer("Alice", bad).type);
+            assertEquals(EconomyResponse.ResponseType.FAILURE, provider.withdrawPlayer(player, bad).type);
+        }
+        verify(service, never()).deposit(any(), any());
+        verify(service, never()).withdraw(any(), any());
+    }
 }

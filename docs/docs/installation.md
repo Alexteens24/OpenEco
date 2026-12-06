@@ -15,9 +15,9 @@ This guide walks through a standard single-server install. For proxy networks, s
 
 1. Download `OpenEco-<version>.jar` from [GitHub Releases](/docs/download).
 2. Place the JAR in `plugins/`.
-3. Start the server once to generate `plugins/OpenEco/config.yml`.
+3. Start the server once to generate `plugins/openeco/config.yml`.
 4. Stop the server and review the config.
-5. Back up `plugins/OpenEco/` before reopening.
+5. Back up `plugins/openeco/` before reopening.
 6. Start the server again.
 
 ### 3. Verify
@@ -35,12 +35,12 @@ Run these checks before opening to players:
 Also verify at least one Vault-dependent plugin (shop, jobs, rewards) can read and write balances.
 
 ::: tip Config folder name
-The Bukkit plugin id is `openeco`, but the data folder is `plugins/OpenEco/`. Both names refer to the same plugin.
+The Bukkit plugin id and data folder are both `openeco` (`plugins/openeco/`). `paper-plugin.yml` also exposes `provides: OpenEco` as a compatibility alias for plugins depending on `OpenEco`.
 :::
 
 ## First-run configuration
 
-Review these sections in `plugins/OpenEco/config.yml` before launch:
+Review these sections in `plugins/openeco/config.yml` before launch:
 
 | Section | What to check |
 |---|---|

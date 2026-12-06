@@ -30,8 +30,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -88,6 +90,7 @@ public final class PlayerPointsReader implements EconomySourceReader {
             }
 
             String usernameTable = resolveUsernameCacheTable(conn);
+            Map<UUID, String> usernames = loadUsernames(conn, usernameTable);
             List<ForeignAccount> accounts = new ArrayList<>();
             String sql = "SELECT "
                     + quoteIdentifier(uuidColumn) + ", "
@@ -101,8 +104,8 @@ public final class PlayerPointsReader implements EconomySourceReader {
                     if (id == null) {
                         continue;
                     }
-                    int points = rs.getInt(2);
-                    String name = lookupUsername(conn, usernameTable, id);
+                    long points = rs.getLong(2);
+                    String name = usernames.get(id);
                     if (name == null || name.isBlank()) {
                         name = id.toString().substring(0, 8);
                     }
@@ -131,25 +134,30 @@ public final class PlayerPointsReader implements EconomySourceReader {
             if (id == null) {
                 continue;
             }
-            int points = section.getInt(key);
+            long points = section.getLong(key);
             String name = id.toString().substring(0, 8);
             accounts.add(new ForeignAccount(id, name, BigDecimal.valueOf(points)));
         }
         return List.copyOf(accounts);
     }
 
-    private static String lookupUsername(Connection conn, String table, UUID id) throws SQLException {
+    private static Map<UUID, String> loadUsernames(Connection conn, String table) throws SQLException {
+        Map<UUID, String> usernames = new HashMap<>();
         if (table == null) {
-            return null;
+            return usernames;
         }
-        String sql = "SELECT username FROM " + quoteIdentifier(table) + " WHERE uuid = '" + id + "'";
+        String sql = "SELECT uuid, username FROM " + quoteIdentifier(table);
         try (Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery(sql)) {
-            if (rs.next()) {
-                return rs.getString(1);
+            while (rs.next()) {
+                UUID id = SqliteSupport.parseUuid(rs.getString(1));
+                String username = rs.getString(2);
+                if (id != null && username != null && !username.isBlank()) {
+                    usernames.put(id, username);
+                }
             }
         }
-        return null;
+        return usernames;
     }
 
     private static String resolvePointsTable(Connection conn) throws SQLException {

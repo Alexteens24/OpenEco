@@ -97,100 +97,124 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             return true;
         }
 
-        if (fromId.equals(toId)) {
+        CurrencyInfo fromCurrency = api.getCurrencyInfo(fromId);
+        CurrencyInfo toCurrency = api.getCurrencyInfo(toId);
+        String canonicalFrom = fromCurrency != null ? fromCurrency.id() : fromId;
+        String canonicalTo = toCurrency != null ? toCurrency.id() : toId;
+
+        if (canonicalFrom.equalsIgnoreCase(canonicalTo)) {
             String msg = config.getString("exchange.messages.same-currency",
                     "<red>Cannot exchange a currency for itself.");
             player.sendMessage(mm.deserialize(msg));
             return true;
         }
 
-        Double rate = findRate(config, fromId, toId);
-        if (rate == null) {
+        Double rate = findRate(config, canonicalFrom, canonicalTo);
+        if (rate == null || !Double.isFinite(rate) || rate <= 0) {
             String msg = config.getString("exchange.messages.no-rate",
                     "<red>No exchange rate configured for that currency pair.");
             player.sendMessage(mm.deserialize(msg));
             return true;
         }
 
-        CurrencyInfo fromCurrency = api.getCurrencyInfo(fromId);
-        CurrencyInfo toCurrency = api.getCurrencyInfo(toId);
-
-        BigDecimal scaledAmount = amount.setScale(fromCurrency.fractionalDigits(), RoundingMode.HALF_UP);
+        if (fromCurrency == null || toCurrency == null) {
+            String msg = config.getString("exchange.messages.failed", "<red>Exchange failed.");
+            player.sendMessage(mm.deserialize(msg));
+            return true;
+        }
 
         double feePercent = config.getDouble("exchange.fee-percent", 0.0);
-        BigDecimal multiplier = BigDecimal.valueOf(rate)
-                .multiply(BigDecimal.ONE.subtract(BigDecimal.valueOf(feePercent / 100.0)));
-        BigDecimal toAmount = scaledAmount.multiply(multiplier)
-                .setScale(toCurrency.fractionalDigits(), RoundingMode.HALF_DOWN);
+        if (!Double.isFinite(feePercent) || feePercent < 0 || feePercent >= 100.0) {
+            String msg = config.getString("exchange.messages.failed", "<red>Exchange failed.");
+            player.sendMessage(mm.deserialize(msg));
+            return true;
+        }
 
-        if (toAmount.compareTo(BigDecimal.ZERO) <= 0) {
+        try {
+            BigDecimal scaledAmount = amount.setScale(fromCurrency.fractionalDigits(), RoundingMode.HALF_UP);
+
+            BigDecimal multiplier = BigDecimal.valueOf(rate)
+                    .multiply(BigDecimal.ONE.subtract(BigDecimal.valueOf(feePercent / 100.0)));
+            BigDecimal toAmount = scaledAmount.multiply(multiplier)
+                    .setScale(toCurrency.fractionalDigits(), RoundingMode.HALF_DOWN);
+
+            if (scaledAmount.compareTo(BigDecimal.ZERO) <= 0 || toAmount.compareTo(BigDecimal.ZERO) <= 0) {
+                String msg = config.getString("exchange.messages.invalid-amount", "<red>Invalid amount.");
+                player.sendMessage(mm.deserialize(msg));
+                return true;
+            }
+
+            // Precheck both sides without mutating
+            BalanceCheckResult withdrawCheck = api.canWithdraw(player.getUniqueId(), canonicalFrom, scaledAmount);
+            if (!withdrawCheck.isAllowed()) {
+                String msg = switch (withdrawCheck.status()) {
+                    case INSUFFICIENT_FUNDS -> config.getString("exchange.messages.insufficient-funds",
+                            "<red>Insufficient funds.");
+                    case FROZEN -> config.getString("exchange.messages.frozen",
+                            "<red>Your account is frozen.");
+                    case INVALID_AMOUNT -> config.getString("exchange.messages.invalid-amount",
+                            "<red>Invalid amount.");
+                    default -> config.getString("exchange.messages.failed", "<red>Exchange failed.");
+                };
+                player.sendMessage(mm.deserialize(msg));
+                return true;
+            }
+
+            BalanceCheckResult depositCheck = api.canDeposit(player.getUniqueId(), canonicalTo, toAmount);
+            if (!depositCheck.isAllowed()) {
+                String msg = switch (depositCheck.status()) {
+                    case BALANCE_LIMIT -> config.getString("exchange.messages.balance-limit",
+                            "<red>Exchange would exceed your balance limit.");
+                    case FROZEN -> config.getString("exchange.messages.frozen",
+                            "<red>Your account is frozen.");
+                    case INVALID_AMOUNT -> config.getString("exchange.messages.invalid-amount",
+                            "<red>Invalid amount.");
+                    default -> config.getString("exchange.messages.failed", "<red>Exchange failed.");
+                };
+                player.sendMessage(mm.deserialize(msg));
+                return true;
+            }
+
+            // Execute: a single atomic conversion. Both currency legs are applied together or not
+            // at all, so there is no window in which the source balance is debited while the target
+            // has not been credited, and no compensating deposit that another listener could reject.
+            ExchangeResult result = api.convertCurrency(
+                    player.getUniqueId(), canonicalFrom, canonicalTo, scaledAmount, toAmount);
+            if (!result.isSuccess()) {
+                String msg = switch (result.status()) {
+                    case UNKNOWN_CURRENCY -> config.getString("exchange.messages.unknown-currency",
+                            "<red>Unknown currency: <yellow><currency>");
+                    case SAME_CURRENCY -> config.getString("exchange.messages.same-currency",
+                            "<red>Cannot exchange a currency for itself.");
+                    case INVALID_AMOUNT -> config.getString("exchange.messages.invalid-amount", "<red>Invalid amount.");
+                    case INSUFFICIENT_FUNDS -> config.getString("exchange.messages.insufficient-funds",
+                            "<red>Insufficient funds.");
+                    case BALANCE_LIMIT -> config.getString("exchange.messages.balance-limit",
+                            "<red>Exchange would exceed your balance limit.");
+                    case FROZEN -> config.getString("exchange.messages.frozen",
+                            "<red>Your account is frozen.");
+                    case CANCELLED -> config.getString("exchange.messages.cancelled",
+                            "<red>Another plugin blocked this exchange.");
+                    case ACCOUNT_NOT_FOUND, SUCCESS -> config.getString("exchange.messages.failed",
+                            "<red>Exchange failed.");
+                };
+                player.sendMessage(mm.deserialize(msg, Placeholder.unparsed("currency", canonicalFrom)));
+                return true;
+            }
+
+            String successMsg = config.getString("exchange.messages.success",
+                    "<green>Exchanged <yellow><from_amount> <from_currency></yellow> for <yellow><to_amount> <to_currency></yellow>.");
+            player.sendMessage(mm.deserialize(successMsg,
+                    Placeholder.unparsed("from_amount", api.format(result.debited(), canonicalFrom)),
+                    Placeholder.unparsed("from_currency", fromCurrency.pluralName()),
+                    Placeholder.unparsed("to_amount", api.format(result.credited(), canonicalTo)),
+                    Placeholder.unparsed("to_currency", toCurrency.pluralName())));
+            return true;
+        } catch (IllegalArgumentException | ArithmeticException ex) {
             String msg = config.getString("exchange.messages.invalid-amount", "<red>Invalid amount.");
             player.sendMessage(mm.deserialize(msg));
             return true;
         }
-
-        // Precheck both sides without mutating
-        BalanceCheckResult withdrawCheck = api.canWithdraw(player.getUniqueId(), fromId, scaledAmount);
-        if (!withdrawCheck.isAllowed()) {
-            String msg = switch (withdrawCheck.status()) {
-                case INSUFFICIENT_FUNDS -> config.getString("exchange.messages.insufficient-funds",
-                        "<red>Insufficient funds.");
-                case FROZEN -> config.getString("exchange.messages.frozen",
-                        "<red>Your account is frozen.");
-                default -> config.getString("exchange.messages.failed", "<red>Exchange failed.");
-            };
-            player.sendMessage(mm.deserialize(msg));
-            return true;
-        }
-
-        BalanceCheckResult depositCheck = api.canDeposit(player.getUniqueId(), toId, toAmount);
-        if (!depositCheck.isAllowed()) {
-            String msg = switch (depositCheck.status()) {
-                case BALANCE_LIMIT -> config.getString("exchange.messages.balance-limit",
-                        "<red>Exchange would exceed your balance limit.");
-                case FROZEN -> config.getString("exchange.messages.frozen",
-                        "<red>Your account is frozen.");
-                default -> config.getString("exchange.messages.failed", "<red>Exchange failed.");
-            };
-            player.sendMessage(mm.deserialize(msg));
-            return true;
-        }
-
-        // Execute: a single atomic conversion. Both currency legs are applied together or not
-        // at all, so there is no window in which the source balance is debited while the target
-        // has not been credited, and no compensating deposit that another listener could reject.
-        ExchangeResult result = api.convertCurrency(
-                player.getUniqueId(), fromId, toId, scaledAmount, toAmount);
-        if (!result.isSuccess()) {
-            String msg = switch (result.status()) {
-                case UNKNOWN_CURRENCY -> config.getString("exchange.messages.unknown-currency",
-                        "<red>Unknown currency: <yellow><currency>");
-                case SAME_CURRENCY -> config.getString("exchange.messages.same-currency",
-                        "<red>Cannot exchange a currency for itself.");
-                case INVALID_AMOUNT -> config.getString("exchange.messages.invalid-amount", "<red>Invalid amount.");
-                case INSUFFICIENT_FUNDS -> config.getString("exchange.messages.insufficient-funds",
-                        "<red>Insufficient funds.");
-                case BALANCE_LIMIT -> config.getString("exchange.messages.balance-limit",
-                        "<red>Exchange would exceed your balance limit.");
-                case FROZEN -> config.getString("exchange.messages.frozen",
-                        "<red>Your account is frozen.");
-                case CANCELLED -> config.getString("exchange.messages.cancelled",
-                        "<red>Another plugin blocked this exchange.");
-                case ACCOUNT_NOT_FOUND, SUCCESS -> config.getString("exchange.messages.failed",
-                        "<red>Exchange failed.");
-            };
-            player.sendMessage(mm.deserialize(msg, Placeholder.unparsed("currency", fromId)));
-            return true;
-        }
-
-        String successMsg = config.getString("exchange.messages.success",
-                "<green>Exchanged <yellow><from_amount> <from_currency></yellow> for <yellow><to_amount> <to_currency></yellow>.");
-        player.sendMessage(mm.deserialize(successMsg,
-                Placeholder.unparsed("from_amount", api.format(result.debited(), fromId)),
-                Placeholder.unparsed("from_currency", fromCurrency.pluralName()),
-                Placeholder.unparsed("to_amount", api.format(result.credited(), toId)),
-                Placeholder.unparsed("to_currency", toCurrency.pluralName())));
-        return true;
     }
 
     @Override
@@ -218,9 +242,11 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             List<?> rates = config.getMapList("exchange.rates");
             return rates.stream()
                     .filter(r -> r instanceof java.util.Map<?, ?> m
-                            && fromId.equals(m.get("from")))
-                    .map(r -> (String) ((java.util.Map<?, ?>) r).get("to"))
-                    .filter(to -> to != null && to.toLowerCase().startsWith(prefix))
+                            && m.get("from") instanceof String cfgFrom
+                            && cfgFrom.equalsIgnoreCase(fromId))
+                    .map(r -> ((java.util.Map<?, ?>) r).get("to"))
+                    .filter(to -> to instanceof String s && s.toLowerCase().startsWith(prefix))
+                    .map(String.class::cast)
                     .toList();
         }
 
@@ -231,7 +257,8 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
         List<?> rates = config.getMapList("exchange.rates");
         for (Object entry : rates) {
             if (!(entry instanceof java.util.Map<?, ?> map)) continue;
-            if (fromId.equals(map.get("from")) && toId.equals(map.get("to"))) {
+            if (map.get("from") instanceof String cfgFrom && cfgFrom.equalsIgnoreCase(fromId)
+                    && map.get("to") instanceof String cfgTo && cfgTo.equalsIgnoreCase(toId)) {
                 Object rateVal = map.get("rate");
                 if (rateVal instanceof Number n) return n.doubleValue();
             }

@@ -293,6 +293,49 @@ class ExchangeCommandTest {
         verify(player).sendMessage(any(Component.class));
     }
 
+    @Test
+    void caseInsensitiveCurrencyMatchingResolvesCanonicalIdsAndSameCurrency() {
+        setUpBasicCurrencies();
+        when(api.hasCurrency("OpenEco")).thenReturn(true);
+        when(api.hasCurrency("GEMS")).thenReturn(true);
+        when(api.getCurrencyInfo("OpenEco")).thenReturn(
+                new CurrencyInfo("openeco", "coin", "coins", 2, BigDecimal.ZERO, null));
+        when(api.getCurrencyInfo("GEMS")).thenReturn(
+                new CurrencyInfo("gems", "gem", "gems", 0, BigDecimal.ZERO, null));
+        when(api.canWithdraw(eq(playerId), eq("openeco"), eq(new BigDecimal("10.00"))))
+                .thenReturn(allowed());
+        when(api.canDeposit(eq(playerId), eq("gems"), eq(new BigDecimal("100"))))
+                .thenReturn(allowed());
+        when(api.format(any(), any())).thenReturn("10");
+        when(api.convertCurrency(eq(playerId), eq("openeco"), eq("gems"),
+                eq(new BigDecimal("10.00")), eq(new BigDecimal("100"))))
+                .thenReturn(ExchangeResult.success(new BigDecimal("10.00"), new BigDecimal("100"),
+                        new BigDecimal("90.00"), new BigDecimal("100")));
+
+        // Mixed case should resolve canonical currency ids and match case-insensitive rate
+        subject.onCommand(player, command, "exchange", new String[]{"10", "OpenEco", "GEMS"});
+        verify(api).convertCurrency(playerId, "openeco", "gems",
+                new BigDecimal("10.00"), new BigDecimal("100"));
+
+        // Mixed case same currency ("OpenEco" vs "openeco") must fail with same-currency, not fall through
+        subject.onCommand(player, command, "exchange", new String[]{"10", "OpenEco", "openeco"});
+        verify(api, times(1)).convertCurrency(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void outOfRangeAmountThrowingIllegalArgumentExceptionIsHandledGracefully() {
+        setUpBasicCurrencies();
+        when(api.canWithdraw(eq(playerId), eq("openeco"), any()))
+                .thenThrow(new IllegalArgumentException("amount out of range"));
+
+        boolean handled = subject.onCommand(
+                player, command, "exchange", new String[]{"1000000000000000000000000", "openeco", "gems"});
+
+        assertEquals(true, handled);
+        verify(player, atLeastOnce()).sendMessage(any(Component.class));
+        verify(api, never()).convertCurrency(any(), any(), any(), any(), any());
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private void setUpBasicCurrencies() {

@@ -47,6 +47,10 @@ public final class MigrationEngine {
         this.currencyId = currencyId;
     }
 
+    public String targetCurrencyId() {
+        return currencyId;
+    }
+
     public Optional<ScanResult> scan(MigrationSource source) throws IOException {
         EconomySourceReader reader = MigrationReaders.get(source).orElseThrow();
         if (!reader.isAvailable(context)) {

@@ -52,10 +52,22 @@ public final class AmountBounds {
     }
 
     /**
+     * Quick exponent guard so huge scientific values (for example {@code 1E+308}) can be rejected
+     * in constant time without allocating massive intermediates during scaling.
+     */
+    public static boolean fitsIntegerBudgetQuick(BigDecimal amount) {
+        if (amount == null) {
+            return false;
+        }
+        return amount.signum() == 0
+                || (long) amount.precision() - (long) amount.scale() <= MAX_INTEGER_DIGITS + 1L;
+    }
+
+    /**
      * @return true when the amount fits the balance column and can be persisted
      */
     public static boolean fitsColumn(BigDecimal amount) {
-        return integerDigits(amount) <= MAX_INTEGER_DIGITS;
+        return fitsIntegerBudgetQuick(amount) && integerDigits(amount) <= MAX_INTEGER_DIGITS;
     }
 
     /**

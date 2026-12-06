@@ -19,6 +19,7 @@ package dev.alexisbinh.openeco.enhancements.permcap;
 import dev.alexisbinh.openeco.api.CurrencyInfo;
 import dev.alexisbinh.openeco.api.EconomyRulesSnapshot;
 import dev.alexisbinh.openeco.api.OpenEcoApi;
+import dev.alexisbinh.openeco.event.BalanceChangeEvent;
 import dev.alexisbinh.openeco.event.PayEvent;
 import org.bukkit.Server;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -37,6 +38,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -68,12 +70,12 @@ class PermCapListenerTest {
 
         recipientId = UUID.randomUUID();
 
-        when(plugin.getConfig()).thenReturn(config);
-        when(plugin.getServer()).thenReturn(server);
-        when(server.getPlayer(recipientId)).thenReturn(recipient);
-        when(recipient.hasPermission("openeco.enhancements.bypass.permcap")).thenReturn(false);
-        when(recipient.hasPermission("openeco.cap.vip")).thenReturn(true);
-        when(api.getRules()).thenReturn(new EconomyRulesSnapshot(
+        lenient().when(plugin.getConfig()).thenReturn(config);
+        lenient().when(plugin.getServer()).thenReturn(server);
+        lenient().when(server.getPlayer(recipientId)).thenReturn(recipient);
+        lenient().when(recipient.hasPermission("openeco.enhancements.bypass.permcap")).thenReturn(false);
+        lenient().when(recipient.hasPermission("openeco.cap.vip")).thenReturn(true);
+        lenient().when(api.getRules()).thenReturn(new EconomyRulesSnapshot(
                 new CurrencyInfo("coins", "coin", "coins", 2, BigDecimal.ZERO, null),
                 0,
                 BigDecimal.ZERO,
@@ -112,5 +114,38 @@ class PermCapListenerTest {
         listener.onPay(event);
 
         assertTrue(event.isCancelled());
+    }
+
+    @Test
+    void balanceChangeAllowsDecreasesEvenWhenBalanceRemainsAboveCap() {
+        BalanceChangeEvent event = new BalanceChangeEvent(
+                recipientId,
+                new BigDecimal("500.00"),
+                new BigDecimal("400.00"),
+                BalanceChangeEvent.Reason.TAKE);
+
+        listener.onBalanceChange(event);
+
+        assertFalse(event.isCancelled());
+    }
+
+    @Test
+    void balanceChangeCancelsIncreasesAboveCap() {
+        BalanceChangeEvent withinCapToAbove = new BalanceChangeEvent(
+                recipientId,
+                new BigDecimal("90.00"),
+                new BigDecimal("110.00"),
+                BalanceChangeEvent.Reason.GIVE);
+        BalanceChangeEvent alreadyAboveStillIncreasing = new BalanceChangeEvent(
+                recipientId,
+                new BigDecimal("150.00"),
+                new BigDecimal("160.00"),
+                BalanceChangeEvent.Reason.GIVE);
+
+        listener.onBalanceChange(withinCapToAbove);
+        listener.onBalanceChange(alreadyAboveStillIncreasing);
+
+        assertTrue(withinCapToAbove.isCancelled());
+        assertTrue(alreadyAboveStillIncreasing.isCancelled());
     }
 }

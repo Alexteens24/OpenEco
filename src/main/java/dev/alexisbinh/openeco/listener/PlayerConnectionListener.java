@@ -59,15 +59,26 @@ public class PlayerConnectionListener implements Listener {
         this.plugin = plugin;
     }
 
-    /** Performs all storage-backed identity work before the player is admitted. */
-    @EventHandler(priority = EventPriority.LOWEST)
+    /** Performs all storage-backed identity work after earlier ban/whitelist checks pass. */
+    @EventHandler(priority = EventPriority.HIGHEST)
     public void onPreLogin(AsyncPlayerPreLoginEvent event) {
+        AsyncPlayerPreLoginEvent.Result loginResult = event.getLoginResult();
+        if (loginResult != null && loginResult != AsyncPlayerPreLoginEvent.Result.ALLOWED) {
+            return;
+        }
         UUID id = event.getUniqueId();
         AccountService.PreparedLoginAccount prepared;
         try {
-            // Prepared before touching the map: a failed attempt must not remove or close a pin
-            // that belongs to a concurrent login attempt for the same UUID.
-            prepared = service.prepareLoginAccount(id, event.getName());
+            prepared = prepareWithStalePinRecovery(id, event.getName());
+        } catch (AccountService.LoginPreparationException error) {
+            log.severe("Denying login for " + event.getName() + " (" + id
+                    + ") because the economy account could not be prepared: " + error.getMessage());
+            event.disallow(
+                    AsyncPlayerPreLoginEvent.Result.KICK_OTHER,
+                    error.reason() == AccountService.LoginFailureReason.NAME_CONFLICT
+                            ? messages.get("account-name-conflict", Placeholder.unparsed("player", event.getName()))
+                            : messages.get("login-storage-error"));
+            return;
         } catch (RuntimeException error) {
             log.severe("Denying login for " + event.getName() + " (" + id
                     + ") because the economy account could not be prepared: " + error.getMessage());
@@ -86,6 +97,36 @@ public class PlayerConnectionListener implements Listener {
             plugin.getServer().getAsyncScheduler().runDelayed(plugin, ignored -> {
                 if (loginPins.remove(id, prepared)) prepared.close();
             }, 30L, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Releases any login pin immediately if a later HIGHEST handler disallows the login. */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPreLoginMonitor(AsyncPlayerPreLoginEvent event) {
+        AsyncPlayerPreLoginEvent.Result loginResult = event.getLoginResult();
+        if (loginResult != null && loginResult != AsyncPlayerPreLoginEvent.Result.ALLOWED) {
+            AccountService.PreparedLoginAccount pin = loginPins.remove(event.getUniqueId());
+            if (pin != null) {
+                pin.close();
+            }
+        }
+    }
+
+    private AccountService.PreparedLoginAccount prepareWithStalePinRecovery(UUID id, String name) {
+        try {
+            return service.prepareLoginAccount(id, name);
+        } catch (AccountService.LoginPreparationException error) {
+            if (error.reason() != AccountService.LoginFailureReason.DEFERRED_IN_USE) {
+                throw error;
+            }
+            // A prior pre-login that aborted before PlayerJoinEvent keeps its lease in loginPins
+            // for up to 30s; release only that stale pre-login pin so reconnects are not locked out.
+            AccountService.PreparedLoginAccount stalePin = loginPins.get(id);
+            if (stalePin == null || !loginPins.remove(id, stalePin)) {
+                throw error;
+            }
+            stalePin.close();
+            return service.prepareLoginAccount(id, name);
         }
     }
 

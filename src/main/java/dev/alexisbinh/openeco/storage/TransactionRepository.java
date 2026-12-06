@@ -63,4 +63,14 @@ public interface TransactionRepository {
      * @return number of rows deleted
      */
     int pruneTransactions(long cutoffMs) throws SQLException;
+
+    /**
+     * Deletes at least one bounded chunk (up to roughly {@code batchSize} oldest timestamps) of
+     * transactions older than {@code cutoffMs}, so retention cleanup can interleave with writes.
+     *
+     * @return number of rows deleted in this batch (0 when no older rows remain)
+     */
+    default int pruneTransactionsBatch(long cutoffMs, int batchSize) throws SQLException {
+        return pruneTransactions(cutoffMs);
+    }
 }

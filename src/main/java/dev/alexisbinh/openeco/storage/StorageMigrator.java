@@ -170,16 +170,18 @@ public final class StorageMigrator {
                 report.addAccountsCopied(end - offset);
             }
 
-            long txOffset = 0;
-            while (true) {
-                List<TransactionEntry> batch = source.loadTransactions(TRANSACTION_BATCH_SIZE, txOffset);
+            JdbcAccountRepository.TransactionPageCursor txCursor = null;
+            do {
+                JdbcAccountRepository.TransactionPage page =
+                        source.loadTransactionsAfter(txCursor, TRANSACTION_BATCH_SIZE);
+                List<TransactionEntry> batch = page.entries();
                 if (batch.isEmpty()) {
                     break;
                 }
                 target.insertTransactionsBatch(batch);
                 report.addTransactionsCopied(batch.size());
-                txOffset += batch.size();
-            }
+                txCursor = page.nextCursor();
+            } while (txCursor != null);
         } catch (SQLException | RuntimeException error) {
             // A half-migrated target is more dangerous than an empty one: missing accounts read
             // as zero. Clear it best-effort so the operator can safely re-run the migration.

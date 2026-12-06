@@ -82,7 +82,7 @@ public final class EconomyMigrationBridgeImpl implements EconomyMigrationBridge 
                 Placeholder.unparsed("location", scan.location())));
         sender.sendMessage(MM.deserialize("<gray>Accounts: <white>" + scan.accounts()));
         sender.sendMessage(MM.deserialize("<gray>Total balance: <white><total>",
-                Placeholder.unparsed("total", api.format(scan.totalBalance()))));
+                Placeholder.unparsed("total", formatTotal(scan.totalBalance()))));
     }
 
     @Override
@@ -101,7 +101,7 @@ public final class EconomyMigrationBridgeImpl implements EconomyMigrationBridge 
                 + " <gray>| Skipped: <white>" + report.skipped()
                 + " <gray>| Failed: <white>" + report.failed()));
         sender.sendMessage(MM.deserialize("<gray>Source total: <white><total>",
-                Placeholder.unparsed("total", api.format(report.sourceTotal()))));
+                Placeholder.unparsed("total", formatTotal(report.sourceTotal()))));
         for (String error : report.errors()) {
             sender.sendMessage(errorLine(error));
         }
@@ -118,6 +118,16 @@ public final class EconomyMigrationBridgeImpl implements EconomyMigrationBridge 
     static Component errorLine(String error) {
         return MM.deserialize("<red>- <error>",
                 Placeholder.unparsed("error", error == null ? "unknown error" : error));
+    }
+
+    private String formatTotal(java.math.BigDecimal total) {
+        String targetCurrency = engine.targetCurrencyId();
+        try {
+            return api.format(total, targetCurrency);
+        } catch (IllegalArgumentException boundsExceeded) {
+            // A combined server total can exceed DECIMAL(30,8) even when individual accounts fit.
+            return total.stripTrailingZeros().toPlainString() + " " + targetCurrency;
+        }
     }
 
     private static MigrationSource requireSource(String sourceId) {

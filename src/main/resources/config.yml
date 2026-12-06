@@ -342,3 +342,6 @@ messages:
   offline-payments-header: "<gold>While you were offline you received <yellow><count> <gold>payment(s):"
   offline-payments-entry: "<dark_gray>[<date>] <green>+<amount> <gray>from <white><player>"
   offline-payments-more: "<gray>... and <yellow><count> <gray>more. Use /history to see all of them."
+
+# Internal schema version used by OpenEco config migration. Do not remove unless resetting migrations.
+config-version: 1

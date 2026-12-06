@@ -28,7 +28,7 @@ Build addons from source or download them from release artifacts when available:
 Build all artifacts locally:
 
 ```bash
-./gradlew shadowJar :migrator-addon:shadowJar :enhancements-addon:shadowJar :proxy-addon:shadowJar
+./gradlew shadowJar :migrator-addon:jar :enhancements-addon:jar :proxy-addon:jar
 ```
 
 Output paths:

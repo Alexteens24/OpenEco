@@ -16,12 +16,28 @@
 
 package dev.alexisbinh.openeco.migrator;
 
+import dev.alexisbinh.openeco.api.OpenEcoApi;
+import dev.alexisbinh.openeco.migrator.source.MigrationContext;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import org.bukkit.command.CommandSender;
+import org.bukkit.plugin.java.JavaPlugin;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.math.BigDecimal;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Imported error text comes from foreign databases and can contain legacy formatting codes or
@@ -30,6 +46,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class EconomyMigrationBridgeImplFormattingTest {
 
     private static final String HOSTILE = "name \u00a7cSteve <click:run_command:'/op Steve'>run</click>";
+
+    @TempDir
+    Path tempDir;
 
     @Test
     void errorLineRendersImportedTextLiterally() {
@@ -43,6 +62,31 @@ class EconomyMigrationBridgeImplFormattingTest {
     void errorLineFallsBackForNull() {
         assertEquals("- unknown error",
                 PlainTextComponentSerializer.plainText().serialize(EconomyMigrationBridgeImpl.errorLine(null)));
+    }
+
+    @Test
+    void scanFormatsTotalsWithTargetCurrencyAndHandlesFormatBoundsException() throws Exception {
+        UUID aliceId = UUID.randomUUID();
+        Path plugins = tempDir.resolve("plugins");
+        MigrationTestSupport.createEssentialsUser(plugins, aliceId, "Alice", "125.50");
+
+        OpenEcoApi api = mock(OpenEcoApi.class);
+        when(api.format(new BigDecimal("125.50"), "gems")).thenReturn("125 Gems");
+        when(api.format(new BigDecimal("125.50")))
+                .thenThrow(new AssertionError("Must format totals using target-currency, not default currency"));
+
+        MigrationContext context = MigrationTestSupport.context(plugins);
+        MigrationEngine engine = new MigrationEngine(api, context, "gems");
+        EconomyMigrationBridgeImpl bridge = new EconomyMigrationBridgeImpl(api, engine, context);
+        CommandSender sender = mock(CommandSender.class);
+
+        bridge.scan(sender, "essentials");
+        verify(api).format(new BigDecimal("125.50"), "gems");
+        verify(sender, atLeastOnce()).sendMessage(any(Component.class));
+
+        when(api.format(new BigDecimal("125.50"), "gems"))
+                .thenThrow(new IllegalArgumentException("amount has too many digits"));
+        bridge.scan(sender, "essentials");
     }
 
     private static boolean hasClick(Component component) {

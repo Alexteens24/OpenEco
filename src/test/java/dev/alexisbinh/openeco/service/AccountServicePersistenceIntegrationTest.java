@@ -16,6 +16,8 @@
 
 package dev.alexisbinh.openeco.service;
 
+import dev.alexisbinh.openeco.Messages;
+import dev.alexisbinh.openeco.listener.PlayerConnectionListener;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.PayResult;
 import dev.alexisbinh.openeco.model.TransactionEntry;
@@ -23,9 +25,13 @@ import dev.alexisbinh.openeco.model.TransactionType;
 import dev.alexisbinh.openeco.storage.AccountRepository;
 import dev.alexisbinh.openeco.storage.DatabaseDialect;
 import dev.alexisbinh.openeco.storage.JdbcAccountRepository;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
@@ -824,6 +830,91 @@ class AccountServicePersistenceIntegrationTest {
 
             writer.shutdown();
             reader.shutdown();
+        } finally {
+            repository.close();
+        }
+    }
+
+    @Test
+    void crossServerReconnectAfterIncompletePreLoginDoesNotLockOutPlayer() throws Exception {
+        UUID accountId = UUID.randomUUID();
+        JdbcAccountRepository repository = new JdbcAccountRepository(
+                DatabaseDialect.H2, tempDir.toString(), "cross-server-reconnect-lockout-test");
+        try {
+            AccountService writer = newService(repository);
+            assertTrue(writer.createAccount(accountId, "Alice"));
+            writer.flushAccount(accountId);
+
+            YamlConfiguration config = testConfig(0.0, -1);
+            config.set("cross-server.enabled", true);
+            config.set("messages.login-storage-error", "<red>storage unavailable");
+            config.set("messages.account-name-conflict",
+                    "<red>Name conflict for <yellow><player><red>.");
+            AccountService reader = newServiceWithConfig(repository, config);
+            reader.loadAll();
+
+            PlayerConnectionListener listener = new PlayerConnectionListener(
+                    reader, new Messages(config), Logger.getLogger("reconnect-test"), null);
+
+            AsyncPlayerPreLoginEvent firstAttempt = org.mockito.Mockito.mock(AsyncPlayerPreLoginEvent.class);
+            org.mockito.Mockito.when(firstAttempt.getUniqueId()).thenReturn(accountId);
+            org.mockito.Mockito.when(firstAttempt.getName()).thenReturn("Alice");
+            org.mockito.Mockito.when(firstAttempt.getLoginResult()).thenReturn(AsyncPlayerPreLoginEvent.Result.ALLOWED);
+            listener.onPreLogin(firstAttempt);
+            org.mockito.Mockito.verify(firstAttempt, org.mockito.Mockito.never())
+                    .disallow(org.mockito.ArgumentMatchers.any(AsyncPlayerPreLoginEvent.Result.class),
+                            org.mockito.ArgumentMatchers.any(Component.class));
+
+            // Player aborted or was kicked by another plugin before PlayerJoinEvent, then retries.
+            AsyncPlayerPreLoginEvent secondAttempt = org.mockito.Mockito.mock(AsyncPlayerPreLoginEvent.class);
+            org.mockito.Mockito.when(secondAttempt.getUniqueId()).thenReturn(accountId);
+            org.mockito.Mockito.when(secondAttempt.getName()).thenReturn("Alice");
+            org.mockito.Mockito.when(secondAttempt.getLoginResult()).thenReturn(AsyncPlayerPreLoginEvent.Result.ALLOWED);
+            listener.onPreLogin(secondAttempt);
+            org.mockito.Mockito.verify(secondAttempt, org.mockito.Mockito.never())
+                    .disallow(org.mockito.ArgumentMatchers.any(AsyncPlayerPreLoginEvent.Result.class),
+                            org.mockito.ArgumentMatchers.any(Component.class));
+
+            writer.shutdown();
+            reader.shutdown();
+        } finally {
+            repository.close();
+        }
+    }
+
+    @Test
+    void preLoginWithConflictingAccountNameUsesAccountNameConflictMessage() throws Exception {
+        UUID firstId = UUID.randomUUID();
+        UUID secondId = UUID.randomUUID();
+        JdbcAccountRepository repository = new JdbcAccountRepository(
+                DatabaseDialect.H2, tempDir.toString(), "prelogin-name-conflict-message-test");
+        try {
+            YamlConfiguration config = testConfig(0.0, -1);
+            config.set("messages.login-storage-error", "<red>storage unavailable");
+            config.set("messages.account-name-conflict",
+                    "<red>Your economy account could not use the name <yellow><player><red> because it is already linked to another account.");
+            AccountService service = newServiceWithConfig(repository, config);
+            assertTrue(service.createAccount(firstId, "Alice"));
+
+            PlayerConnectionListener listener = new PlayerConnectionListener(
+                    service, new Messages(config), Logger.getLogger("conflict-test"), null);
+            AsyncPlayerPreLoginEvent conflictEvent = org.mockito.Mockito.mock(AsyncPlayerPreLoginEvent.class);
+            org.mockito.Mockito.when(conflictEvent.getUniqueId()).thenReturn(secondId);
+            org.mockito.Mockito.when(conflictEvent.getName()).thenReturn("Alice");
+            org.mockito.Mockito.when(conflictEvent.getLoginResult()).thenReturn(AsyncPlayerPreLoginEvent.Result.ALLOWED);
+
+            listener.onPreLogin(conflictEvent);
+
+            ArgumentCaptor<Component> messageCaptor = ArgumentCaptor.forClass(Component.class);
+            org.mockito.Mockito.verify(conflictEvent).disallow(
+                    org.mockito.ArgumentMatchers.eq(AsyncPlayerPreLoginEvent.Result.KICK_OTHER),
+                    messageCaptor.capture());
+            String plain = PlainTextComponentSerializer.plainText().serialize(messageCaptor.getValue());
+            assertTrue(plain.contains("Alice"), "Expected player name in conflict message, got: " + plain);
+            assertTrue(plain.contains("already linked"),
+                    "Expected account-name-conflict message instead of storage error, got: " + plain);
+
+            service.shutdown();
         } finally {
             repository.close();
         }
