@@ -70,7 +70,7 @@ dependencies {
     implementation("dev.faststats.metrics:bukkit:0.30.1")
     compileOnly("com.zaxxer:HikariCP:7.1.0")
     // API used by OpenEcoLoader to resolve the runtime libraries (bundled by the server).
-    compileOnly("org.apache.maven.resolver:maven-resolver-api:1.9.18")
+    compileOnly("org.apache.maven.resolver:maven-resolver-api:2.0.26")
     compileOnly("com.mysql:mysql-connector-j:26.10.0") {
         exclude(group = "com.google.protobuf") // only needed for X Protocol (mysqlx://), not standard JDBC
     }
