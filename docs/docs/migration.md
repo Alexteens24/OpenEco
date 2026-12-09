@@ -95,6 +95,8 @@ Storage migrations run in the background: the command reports that it started, a
 
 After uploading to a remote database, set `storage.type: mysql`, `mariadb`, or `postgresql` and restart. After exporting locally, set `storage.type: sqlite` (or `h2` when using `h2` target) and restart.
 
+`/openecomigrate` copies transaction history rows without preserving source `id` values; the target database assigns fresh `id` values.
+
 Optional backup source when the server already runs on MySQL:
 
 ```yaml

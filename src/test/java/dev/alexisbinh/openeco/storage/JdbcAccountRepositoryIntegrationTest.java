@@ -27,12 +27,15 @@ import org.junit.jupiter.api.io.TempDir;
 import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -802,6 +805,10 @@ class JdbcAccountRepositoryIntegrationTest {
                     .count();
             assertEquals(0L, perAccountBalanceLookups,
                     "Initial backfill must not perform N+1 SELECT 1 queries per account: " + firstStartupSql);
+            assertTrue(firstStartupSql.stream().anyMatch(sql -> sql.contains("ADD COLUMN id")),
+                    "First startup on legacy H2 schema must add transactions.id column: " + firstStartupSql);
+            assertTrue(firstStartupSql.stream().anyMatch(sql -> sql.contains("ADD PRIMARY KEY (id)")),
+                    "First startup on legacy H2 schema must add transactions primary key: " + firstStartupSql);
         } finally {
             firstRepo.close();
         }
@@ -816,6 +823,10 @@ class JdbcAccountRepositoryIntegrationTest {
                     "Subsequent startups must not re-scan transactions table: " + secondStartupSql);
             assertTrue(secondStartupSql.stream().noneMatch(sql -> sql.contains("HAVING COUNT(*) > 1")),
                     "Subsequent startups must not re-run duplicate normalized_name scan when unique index exists: " + secondStartupSql);
+            assertTrue(secondStartupSql.stream().noneMatch(sql -> sql.contains("ADD COLUMN id")),
+                    "Subsequent startups must not re-add transactions.id column: " + secondStartupSql);
+            assertTrue(secondStartupSql.stream().noneMatch(sql -> sql.contains("ADD PRIMARY KEY")),
+                    "Subsequent startups must not re-add transactions primary key: " + secondStartupSql);
         } finally {
             secondRepo.close();
         }
@@ -829,7 +840,8 @@ class JdbcAccountRepositoryIntegrationTest {
             JdbcAccountRepository repository = new JdbcAccountRepository(dialect, tempDir.toString(), filename);
             try {
                 try (Connection conn = DriverManager.getConnection(dialect.getJdbcUrl(tempDir.toString(), filename))) {
-                    java.sql.DatabaseMetaData meta = conn.getMetaData();
+                    assertTrue(transactionsHasPrimaryKey(conn), "Expected PRIMARY KEY on transactions for " + dialect);
+                    DatabaseMetaData meta = conn.getMetaData();
                     boolean foundIndex = false;
                     for (String tableName : List.of("transactions", "TRANSACTIONS")) {
                         try (ResultSet rs = meta.getIndexInfo(null, null, tableName, false, false)) {
@@ -944,6 +956,176 @@ class JdbcAccountRepositoryIntegrationTest {
         } finally {
             secondRepo.close();
         }
+    }
+
+    @Test
+    void freshSchemaCreatesTransactionsPrimaryKeyNamedIdOnLocalDialects() throws Exception {
+        for (DatabaseDialect dialect : List.of(DatabaseDialect.SQLITE, DatabaseDialect.H2)) {
+            String filename = "fresh-tx-pk-" + dialect.name().toLowerCase(Locale.ROOT)
+                    + (dialect == DatabaseDialect.SQLITE ? ".db" : "");
+            JdbcAccountRepository repository = new JdbcAccountRepository(dialect, tempDir.toString(), filename);
+            try (Connection conn = DriverManager.getConnection(dialect.getJdbcUrl(tempDir.toString(), filename))) {
+                assertEquals(List.of("id"), transactionsPrimaryKeyColumns(conn), dialect.name());
+            } finally {
+                repository.close();
+            }
+        }
+    }
+
+    @Test
+    void legacyH2TransactionsTableGetsPrimaryKeyAndPreservesExistingRows() throws Exception {
+        String filename = "legacy-h2-tx-pk-test";
+        UUID accountId = UUID.randomUUID();
+        try (Connection conn = DriverManager.getConnection(DatabaseDialect.H2.getJdbcUrl(tempDir.toString(), filename))) {
+            seedLegacySchemaWithoutTransactionsPrimaryKey(conn, accountId);
+            assertFalse(transactionsHasPrimaryKey(conn));
+        }
+
+        List<String> upgradeLogs = new ArrayList<>();
+        java.util.logging.Logger upgradeLogger = recordingLogger("legacy-h2-tx-pk-upgrade", upgradeLogs);
+        JdbcAccountRepository repository = new JdbcAccountRepository(
+                DatabaseDialect.H2, tempDir.toString(), filename, "openeco", upgradeLogger);
+        try {
+            try (Connection conn = DriverManager.getConnection(DatabaseDialect.H2.getJdbcUrl(tempDir.toString(), filename))) {
+                assertEquals(List.of("id"), transactionsPrimaryKeyColumns(conn));
+            }
+            assertEquals(1, repository.countTransactions(accountId));
+            assertEquals(1, repository.getTransactions(accountId, 10, 0).size());
+            assertTrue(upgradeLogs.stream().anyMatch(msg -> msg.contains("Upgrading transactions table on H2")),
+                    "Expected upgrade start log, got: " + upgradeLogs);
+            assertTrue(upgradeLogs.stream().anyMatch(msg -> msg.contains("Upgraded transactions table primary key on H2")),
+                    "Expected upgrade completion log, got: " + upgradeLogs);
+
+            repository.insertTransaction(new TransactionEntry(
+                    TransactionType.GIVE, null, accountId,
+                    new BigDecimal("5.00"), new BigDecimal("42.50"), new BigDecimal("47.50"),
+                    400L, "test", "after upgrade", "openeco"));
+
+            assertEquals(2, repository.countTransactions(accountId));
+            assertEquals(2, repository.getTransactions(accountId, 10, 0).size());
+        } finally {
+            repository.close();
+        }
+
+        List<String> secondBootLogs = new ArrayList<>();
+        JdbcAccountRepository secondRepo = new JdbcAccountRepository(
+                DatabaseDialect.H2, tempDir.toString(), filename, "openeco",
+                recordingLogger("legacy-h2-tx-pk-second", secondBootLogs));
+        try {
+            assertTrue(secondBootLogs.isEmpty(),
+                    "Subsequent startup must not log transactions PK migration: " + secondBootLogs);
+        } finally {
+            secondRepo.close();
+        }
+    }
+
+    private static java.util.logging.Logger recordingLogger(String name, List<String> messages) {
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger(name);
+        logger.setUseParentHandlers(false);
+        logger.addHandler(new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                messages.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        });
+        return logger;
+    }
+
+    @Test
+    void legacySqliteTransactionsTableSkipsPrimaryKeyAlterAndStillReadsAndWrites() throws Exception {
+        String filename = "legacy-sqlite-tx-pk-test.db";
+        UUID accountId = UUID.randomUUID();
+        try (Connection conn = DriverManager.getConnection(DatabaseDialect.SQLITE.getJdbcUrl(tempDir.toString(), filename))) {
+            seedLegacySchemaWithoutTransactionsPrimaryKey(conn, accountId);
+            assertFalse(transactionsHasPrimaryKey(conn));
+        }
+
+        JdbcAccountRepository repository = new JdbcAccountRepository(DatabaseDialect.SQLITE, tempDir.toString(), filename);
+        try {
+            try (Connection conn = DriverManager.getConnection(DatabaseDialect.SQLITE.getJdbcUrl(tempDir.toString(), filename))) {
+                // Intentional no-op: SQLite does not support ALTER TABLE ... ADD PRIMARY KEY
+                // and has no replication requirement.
+                assertFalse(transactionsHasPrimaryKey(conn));
+            }
+            assertEquals(1, repository.countTransactions(accountId));
+            assertEquals(1, repository.getTransactions(accountId, 10, 0).size());
+
+            repository.insertTransaction(new TransactionEntry(
+                    TransactionType.GIVE, null, accountId,
+                    new BigDecimal("5.00"), new BigDecimal("42.50"), new BigDecimal("47.50"),
+                    400L, "test", "after upgrade", "openeco"));
+
+            assertEquals(2, repository.countTransactions(accountId));
+            assertEquals(2, repository.getTransactions(accountId, 10, 0).size());
+        } finally {
+            repository.close();
+        }
+    }
+
+    private static void seedLegacySchemaWithoutTransactionsPrimaryKey(Connection connection, UUID accountId)
+            throws SQLException {
+        try (Statement stmt = connection.createStatement()) {
+            stmt.execute("""
+                CREATE TABLE accounts (
+                    id         VARCHAR(36)   NOT NULL PRIMARY KEY,
+                    name       VARCHAR(16)   NOT NULL,
+                    balance    DECIMAL(30,8) NOT NULL DEFAULT 0,
+                    created_at BIGINT        NOT NULL,
+                    updated_at BIGINT        NOT NULL
+                )
+                """);
+            stmt.execute("""
+                CREATE TABLE transactions (
+                    type           VARCHAR(16)   NOT NULL,
+                    counterpart_id VARCHAR(36),
+                    target_id      VARCHAR(36)   NOT NULL,
+                    amount         DECIMAL(30,8) NOT NULL,
+                    balance_before DECIMAL(30,8) NOT NULL,
+                    balance_after  DECIMAL(30,8) NOT NULL,
+                    ts             BIGINT        NOT NULL
+                )
+                """);
+            stmt.execute("""
+                INSERT INTO accounts(id,name,balance,created_at,updated_at)
+                VALUES('%s','Alice',42.50,100,200)
+                """.formatted(accountId));
+            stmt.execute("""
+                INSERT INTO transactions(type,counterpart_id,target_id,amount,balance_before,balance_after,ts)
+                VALUES('GIVE',NULL,'%s',2.50,40.00,42.50,300)
+                """.formatted(accountId));
+        }
+    }
+
+    private static boolean transactionsHasPrimaryKey(Connection conn) throws SQLException {
+        return !transactionsPrimaryKeyColumns(conn).isEmpty();
+    }
+
+    private static List<String> transactionsPrimaryKeyColumns(Connection conn) throws SQLException {
+        DatabaseMetaData meta = conn.getMetaData();
+        String catalog = conn.getCatalog();
+        for (String tableName : List.of("transactions", "TRANSACTIONS")) {
+            List<String> columns = new ArrayList<>();
+            try (ResultSet rs = meta.getPrimaryKeys(catalog, null, tableName)) {
+                while (rs.next()) {
+                    String col = rs.getString("COLUMN_NAME");
+                    if (col != null) {
+                        columns.add(col.toLowerCase(Locale.ROOT));
+                    }
+                }
+            }
+            if (!columns.isEmpty()) {
+                return columns;
+            }
+        }
+        return List.of();
     }
 
     private com.zaxxer.hikari.HikariDataSource recordingH2DataSource(String filename, List<String> executedSql) {

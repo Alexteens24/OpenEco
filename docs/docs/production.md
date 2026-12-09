@@ -54,6 +54,13 @@ Use MySQL, MariaDB, or PostgreSQL when you need one shared database for backend 
 - Required for proxy-assisted cross-server mode.
 - Still not a distributed ledger — assume one active writer per account.
 
+### MySQL InnoDB Cluster and Group Replication
+
+- Every OpenEco table (`accounts`, `account_balances`, `transactions`, `openeco_schema_meta`) has an explicit `PRIMARY KEY`, satisfying Group Replication and `sql_require_primary_key=ON` on both fresh MySQL databases and upgrades (all backends define a primary key on fresh tables, while pre-existing SQLite databases are left without one on `transactions` as noted below).
+- When upgrading an existing database, run the first startup on a single node pointing at the primary (writer) member so schema `ALTER` changes apply once before bringing other nodes online.
+- If you run multi-primary Group Replication, configure distinct `auto_increment_increment` and `auto_increment_offset` values on every member to prevent `transactions.id` auto-increment conflicts across writers.
+- If an existing MySQL or MariaDB `transactions` table already has an `id` column but no primary key, OpenEco refuses to start instead of silently leaving the table non-compliant. Drop the column, or promote it to an `AUTO_INCREMENT PRIMARY KEY`, before upgrading.
+
 ### Changing backends
 
 Changing `storage.type` does not move data automatically. Use `/openecomigrate sqlitetomysql` or see [Migration](/docs/migration).
@@ -113,7 +120,7 @@ After a restore, verify `/balance`, `/history`, `/baltop`, and any Vault or Plac
 - History entries are created for balance changes and payments.
 - Deleting an account deletes that account's history.
 - `history.retention-days` can prune old rows in bounded background chunks.
-- Upgrading a large existing `transactions` table creates the `idx_tx_ts` timestamp index on first startup, and upgrading an existing `account_balances` table backfills `normalized_currency_id` and creates `idx_account_balances_currency_balance`. Expect a longer initial boot (several seconds to tens of seconds depending on table sizes and storage backend) during that first upgrade.
+- Upgrading a large existing `transactions` table adds an auto-increment `id BIGINT` primary key (a one-time table rebuild — InnoDB in-place on MySQL/MariaDB, or a table rewrite under an `ACCESS EXCLUSIVE` lock on PostgreSQL) and creates the `idx_tx_ts` timestamp index on first startup, and upgrading an existing `account_balances` table backfills `normalized_currency_id` and creates `idx_account_balances_currency_balance`. Schedule a maintenance window for large tables and expect a longer initial boot (several seconds to tens of seconds or more depending on table sizes and storage backend) during that first upgrade. Pre-existing SQLite databases are not altered to add a primary key to `transactions`; only newly created SQLite tables receive it.
 - SQLite file size may not shrink after deletes until a manual `VACUUM` during maintenance.
 
 ## Crash semantics

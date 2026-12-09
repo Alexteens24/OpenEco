@@ -38,6 +38,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.logging.Logger;
 
 public class JdbcAccountRepository implements AccountRepository {
 
@@ -60,25 +61,37 @@ public class JdbcAccountRepository implements AccountRepository {
     private final HikariDataSource dataSource;
     private final DatabaseDialect dialect;
     private final String defaultCurrencyId;
+    private final @Nullable Logger logger;
 
     // ── Local (SQLite / H2) constructors — backward compatible ──────────────
 
     public JdbcAccountRepository(DatabaseDialect dialect, String dataFolder, String filename) throws SQLException {
-        this(dialect, dataFolder, filename, "openeco");
+        this(dialect, dataFolder, filename, "openeco", null);
     }
 
     public JdbcAccountRepository(DatabaseDialect dialect, String dataFolder, String filename,
                                  String defaultCurrencyId) throws SQLException {
-        this(buildLocalDataSource(dialect, dataFolder, filename), dialect, defaultCurrencyId);
+        this(dialect, dataFolder, filename, defaultCurrencyId, null);
     }
 
-    // ── Remote (MySQL / MariaDB / PostgreSQL) constructor ───────────────────
+    public JdbcAccountRepository(DatabaseDialect dialect, String dataFolder, String filename,
+                                 String defaultCurrencyId, @Nullable Logger logger) throws SQLException {
+        this(buildLocalDataSource(dialect, dataFolder, filename), dialect, defaultCurrencyId, logger);
+    }
+
+    // ── Remote (MySQL / MariaDB / PostgreSQL) constructors ──────────────────
 
     public JdbcAccountRepository(HikariDataSource dataSource, DatabaseDialect dialect,
                                  String defaultCurrencyId) throws SQLException {
+        this(dataSource, dialect, defaultCurrencyId, null);
+    }
+
+    public JdbcAccountRepository(HikariDataSource dataSource, DatabaseDialect dialect,
+                                 String defaultCurrencyId, @Nullable Logger logger) throws SQLException {
         this.dataSource = dataSource;
         this.dialect = dialect;
         this.defaultCurrencyId = normalizeCurrencyId(defaultCurrencyId);
+        this.logger = logger;
         try {
             createSchema();
         } catch (SQLException e) {
@@ -134,23 +147,14 @@ public class JdbcAccountRepository implements AccountRepository {
                         PRIMARY KEY (account_id, currency_id)
                     )
                     """);
-                stmt.execute("""
-                    CREATE TABLE IF NOT EXISTS transactions (
-                        type           VARCHAR(16)   NOT NULL,
-                        counterpart_id VARCHAR(36),
-                        target_id      VARCHAR(36)   NOT NULL,
-                        amount         DECIMAL(30,8) NOT NULL,
-                        balance_before DECIMAL(30,8) NOT NULL,
-                        balance_after  DECIMAL(30,8) NOT NULL,
-                        ts             BIGINT        NOT NULL
-                    )
-                    """);
+                stmt.execute(dialect.createTransactionsTableSql());
                 stmt.execute("""
                     CREATE TABLE IF NOT EXISTS openeco_schema_meta (
                         meta_key   VARCHAR(64)  NOT NULL PRIMARY KEY,
                         meta_value VARCHAR(128) NOT NULL
                     )
                     """);
+                ensureTransactionsPrimaryKey(conn, stmt);
                 ensureColumn(conn, stmt, "transactions", "source", "VARCHAR(64)");
                 ensureColumn(conn, stmt, "transactions", "note", "VARCHAR(255)");
                 // Nullable on purpose: the default is applied by the parameterized backfill
@@ -224,14 +228,13 @@ public class JdbcAccountRepository implements AccountRepository {
     }
 
     private boolean indexExists(Connection conn, String tableName, String indexName) throws SQLException {
-        DatabaseMetaData metaData = conn.getMetaData();
-        return hasIndex(metaData, tableName, indexName)
-                || hasIndex(metaData, tableName.toUpperCase(Locale.ROOT), indexName.toUpperCase(Locale.ROOT))
-                || hasIndex(metaData, tableName.toLowerCase(Locale.ROOT), indexName.toLowerCase(Locale.ROOT));
+        return anyTableNameVariant(conn, tableName,
+                (metaData, catalog, table) -> hasIndex(metaData, catalog, table, indexName));
     }
 
-    private static boolean hasIndex(DatabaseMetaData metaData, String tableName, String indexName) throws SQLException {
-        try (ResultSet rs = metaData.getIndexInfo(null, null, tableName, false, false)) {
+    private static boolean hasIndex(DatabaseMetaData metaData, @Nullable String catalog,
+                                    String tableName, String indexName) throws SQLException {
+        try (ResultSet rs = metaData.getIndexInfo(catalog, null, tableName, false, false)) {
             while (rs.next()) {
                 String found = rs.getString("INDEX_NAME");
                 if (found != null && found.equalsIgnoreCase(indexName)) {
@@ -240,6 +243,45 @@ public class JdbcAccountRepository implements AccountRepository {
             }
         }
         return false;
+    }
+
+    private void ensureTransactionsPrimaryKey(Connection conn, Statement stmt) throws SQLException {
+        String addColumn = dialect.addTransactionsIdColumnSql();
+        String addPk = dialect.addTransactionsPrimaryKeySql();
+        if (addColumn == null && addPk == null) {
+            return;
+        }
+        if (primaryKeyExists(conn, "transactions")) {
+            return;
+        }
+        boolean hasIdColumn = columnExists(conn, "transactions", "id");
+        // MySQL/MariaDB add the column and the key in a single ALTER, so "id without a key" can
+        // only come from an operator and never from an interrupted upgrade: fail loudly instead of
+        // leaving the table without a primary key. H2/PostgreSQL use two statements, so the same
+        // state is a recoverable interruption and must keep falling through to addPk below.
+        if (hasIdColumn && addPk == null) {
+            throw new SQLException(
+                    "Cannot add PRIMARY KEY to transactions on " + dialect.name()
+                            + ": column 'id' already exists without a primary key. "
+                            + "Drop or promote 'transactions.id' to an AUTO_INCREMENT PRIMARY KEY before starting OpenEco.");
+        }
+        long startNanos = System.nanoTime();
+        logInfo("Upgrading transactions table on " + dialect
+                + " to add primary key 'id' (large tables may take a while)...");
+        if (!hasIdColumn && addColumn != null) {
+            stmt.execute(addColumn);
+        }
+        if (addPk != null) {
+            stmt.execute(addPk);
+        }
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        logInfo("Upgraded transactions table primary key on " + dialect + " in " + elapsedMs + " ms.");
+    }
+
+    private void logInfo(String message) {
+        if (logger != null) {
+            logger.info(message);
+        }
     }
 
     private void ensureColumn(Connection conn, Statement stmt, String tableName,
@@ -252,15 +294,43 @@ public class JdbcAccountRepository implements AccountRepository {
 
     private boolean columnExists(Connection conn, String tableName, String columnName) throws SQLException {
         DatabaseMetaData metaData = conn.getMetaData();
-        return hasColumn(metaData, tableName, columnName)
-                || hasColumn(metaData, tableName.toUpperCase(Locale.ROOT), columnName.toUpperCase(Locale.ROOT))
-                || hasColumn(metaData, tableName.toLowerCase(Locale.ROOT), columnName.toLowerCase(Locale.ROOT));
+        String catalog = conn.getCatalog();
+        return hasColumn(metaData, catalog, tableName, columnName)
+                || hasColumn(metaData, catalog, tableName.toUpperCase(Locale.ROOT), columnName.toUpperCase(Locale.ROOT))
+                || hasColumn(metaData, catalog, tableName.toLowerCase(Locale.ROOT), columnName.toLowerCase(Locale.ROOT));
     }
 
-    private static boolean hasColumn(DatabaseMetaData metaData, String tableName, String columnName) throws SQLException {
-        try (ResultSet rs = metaData.getColumns(null, null, tableName, columnName)) {
+    private static boolean hasColumn(DatabaseMetaData metaData, @Nullable String catalog,
+                                     String tableName, String columnName) throws SQLException {
+        try (ResultSet rs = metaData.getColumns(catalog, null, tableName, columnName)) {
             return rs.next();
         }
+    }
+
+    private boolean primaryKeyExists(Connection conn, String tableName) throws SQLException {
+        return anyTableNameVariant(conn, tableName, JdbcAccountRepository::hasPrimaryKey);
+    }
+
+    private static boolean hasPrimaryKey(DatabaseMetaData metaData, @Nullable String catalog,
+                                         String tableName) throws SQLException {
+        try (ResultSet rs = metaData.getPrimaryKeys(catalog, null, tableName)) {
+            return rs.next();
+        }
+    }
+
+    private boolean anyTableNameVariant(Connection conn, String tableName, MetadataCheck check)
+            throws SQLException {
+        DatabaseMetaData metaData = conn.getMetaData();
+        String catalog = conn.getCatalog();
+        return check.matches(metaData, catalog, tableName)
+                || check.matches(metaData, catalog, tableName.toUpperCase(Locale.ROOT))
+                || check.matches(metaData, catalog, tableName.toLowerCase(Locale.ROOT));
+    }
+
+    @FunctionalInterface
+    private interface MetadataCheck {
+        boolean matches(DatabaseMetaData metaData, @Nullable String catalog, String tableName)
+                throws SQLException;
     }
 
     // ── AccountRepository ─────────────────────────────────────────────────────

@@ -37,3 +37,11 @@ stress-summary.json
 
 src/test/java/dev/alexisbinh/openeco/storage/SeedTestServerAccounts.java
 src/test/java/dev/alexisbinh/openeco/storage/MigrateTestServerToMysql.java
+
+# Local concurrency stress suite (not for CI)
+src/test/java/dev/alexisbinh/openeco/service/DeleteFlushStressTest.java
+src/test/java/dev/alexisbinh/openeco/service/EconomyConservationStressTest.java
+src/test/java/dev/alexisbinh/openeco/service/FlushRaceStressTest.java
+src/test/java/dev/alexisbinh/openeco/service/LazyColdLoadStressTest.java
+src/test/java/dev/alexisbinh/openeco/service/LifecycleChurnStressTest.java
+src/test/java/dev/alexisbinh/openeco/service/StressSupport.java

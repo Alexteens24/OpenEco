@@ -110,7 +110,7 @@ Notes:
 | Name/account lifecycle | `AccountService`, `PlayerConnectionListener`, API docs |
 | History writing | `TransactionHistoryService`, history command, API docs |
 | Baltop logic | Cache invalidation, snapshot immutability, rank lookups |
-| Storage schema or account scan | SQLite/H2 tests and the remote-storage CI job |
+| Storage schema or account scan | SQLite/H2 tests (including `transactions` PK assertions), `RemoteTransactionsSchemaIntegrationTest`, and the remote-storage CI job |
 | Scheduler usage | Paper vs Folia safety, reply dispatch |
 
 ## Entry points

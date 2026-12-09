@@ -79,6 +79,7 @@ dependencies {
 
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter-api")
+    testImplementation("org.junit.jupiter:junit-jupiter-params")
     testImplementation("org.mockito:mockito-junit-jupiter:5.25.0")
     testImplementation("io.papermc.paper:paper-api:1.21.7-R0.1-SNAPSHOT")
     testImplementation("net.milkbowl.vault:VaultUnlockedAPI:2.20")
@@ -122,7 +123,23 @@ val runtimeLibrariesList = runtimeLibraryCoordinates.joinToString("\n") { coordi
 }
 
 tasks.test {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags("stress")
+    }
+}
+
+val stressTest = tasks.register<Test>("stressTest") {
+    description = "Runs concurrency stress suites against real H2/SQLite storage"
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    useJUnitPlatform {
+        includeTags("stress")
+    }
+    maxHeapSize = "2g"
+    testLogging {
+        events("passed", "failed", "skipped")
+    }
 }
 
 tasks.compileJava {

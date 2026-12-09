@@ -113,12 +113,14 @@ public class OpenEcoPlugin extends JavaPlugin {
                         dialect,
                         dataDir.getAbsolutePath(),
                         filename.trim(),
-                        resolveDefaultCurrencyId());
+                        resolveDefaultCurrencyId(),
+                        getLogger());
             } else {
                 repository = new JdbcAccountRepository(
                         buildRemoteDataSource(dialect),
                         dialect,
-                        resolveDefaultCurrencyId());
+                        resolveDefaultCurrencyId(),
+                        getLogger());
             }
         } catch (SQLException | IllegalArgumentException | HikariPool.PoolInitializationException e) {
             // Hikari performs a fail-fast connection attempt, so an unreachable database throws
