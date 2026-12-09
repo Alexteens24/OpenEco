@@ -1,0 +1,127 @@
+# Copyright 2026 alexisbinh
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Snapshot Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: snapshot-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  snapshot:
+    name: Build And Publish Dev Snapshot
+    if: github.repository == 'Alexteens24/OpenEco'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v6.4.1
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Build project and addons
+        run: >-
+          ./gradlew --no-daemon build
+          :api:build
+          :enhancements-addon:build
+          :proxy-addon:build
+          :migrator-addon:build
+
+      - name: Publish rolling dev-snapshot pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: dev-snapshot
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          jars=()
+          for pattern in \
+            "build/libs/OpenEco-*.jar" \
+            "enhancements-addon/build/libs/OpenEcoEnhancements-*.jar" \
+            "proxy-addon/build/libs/proxy-addon-*.jar" \
+            "migrator-addon/build/libs/OpenEcoMigrator-*.jar"; do
+            matched=()
+            for file in $pattern; do
+              [[ "$file" == *-plain.jar ]] && continue
+              matched+=("$file")
+            done
+            if [ ${#matched[@]} -eq 0 ]; then
+              echo "Missing expected JAR matching $pattern" >&2
+              exit 1
+            fi
+            jars+=("${matched[@]}")
+          done
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$TAG"
+
+          short_sha="${GITHUB_SHA::7}"
+          commit_msg=$(git log -1 --pretty=%s "$GITHUB_SHA")
+          notes_file=$(mktemp)
+          trap 'rm -f "$notes_file"' EXIT
+          {
+            printf 'Automated development build from `main` commit [`%s`](https://github.com/%s/commit/%s):\n\n' \
+              "$short_sha" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+            printf '> %s\n\n' "$commit_msg"
+            printf '%s\n' '- **Main plugin (Paper/Folia):** `OpenEco-*-snapshot.jar`'
+            printf '%s\n' '- **Optional addons:** `OpenEcoEnhancements-*.jar`, `OpenEcoMigrator-*.jar`, `proxy-addon-*.jar`'
+          } > "$notes_file"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${jars[@]}" --clobber
+            expected_names=$(printf '%s\n' "${jars[@]##*/}")
+            existing_names=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            while IFS= read -r asset; do
+              [ -z "$asset" ] && continue
+              if ! grep -Fxq "$asset" <<<"$expected_names"; then
+                gh release delete-asset "$TAG" "$asset" --yes
+              fi
+            done <<<"$existing_names"
+            gh release edit "$TAG" \
+              --title "OpenEco Dev Snapshot ($short_sha)" \
+              --notes-file "$notes_file" \
+              --prerelease \
+              --latest=false \
+              --target "$GITHUB_SHA"
+          else
+            gh release create "$TAG" "${jars[@]}" \
+              --title "OpenEco Dev Snapshot ($short_sha)" \
+              --notes-file "$notes_file" \
+              --prerelease \
+              --latest=false \
+              --target "$GITHUB_SHA" \
+              --verify-tag
+          fi
