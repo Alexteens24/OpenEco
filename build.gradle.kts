@@ -64,13 +64,13 @@ dependencies {
     compileOnly("io.papermc.paper:paper-api:1.21.7-R0.1-SNAPSHOT")
     compileOnly("net.milkbowl.vault:VaultUnlockedAPI:2.21")
     compileOnly("me.clip:placeholderapi:2.12.3")
-    compileOnly("org.xerial:sqlite-jdbc:3.54.1.0")
+    compileOnly("org.xerial:sqlite-jdbc:3.55.0.0")
     compileOnly("com.h2database:h2:2.5.252")
     implementation("org.bstats:bstats-bukkit:3.2.1")
     implementation("dev.faststats.metrics:bukkit:0.30.1")
     compileOnly("com.zaxxer:HikariCP:7.1.0")
     // API used by OpenEcoLoader to resolve the runtime libraries (bundled by the server).
-    compileOnly("org.apache.maven.resolver:maven-resolver-api:2.0.26")
+    compileOnly("org.apache.maven.resolver:maven-resolver-api:2.0.27")
     compileOnly("com.mysql:mysql-connector-j:26.10.0") {
         exclude(group = "com.google.protobuf") // only needed for X Protocol (mysqlx://), not standard JDBC
     }
@@ -89,7 +89,7 @@ dependencies {
     testRuntimeOnly("org.mariadb.jdbc:mariadb-java-client:4.0.0")
     testRuntimeOnly("org.postgresql:postgresql:42.7.15")
     testRuntimeOnly("com.h2database:h2:2.5.252")
-    testRuntimeOnly("org.xerial:sqlite-jdbc:3.54.1.0")
+    testRuntimeOnly("org.xerial:sqlite-jdbc:3.55.0.0")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 
