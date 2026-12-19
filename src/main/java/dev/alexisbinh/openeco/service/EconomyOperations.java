@@ -713,8 +713,11 @@ final class EconomyOperations {
                             return DirectTransferResult.failure(DirectTransferResult.Status.CANCELLED, scaled, "Cancelled by plugin");
                         }
 
-                        // Re-checked after the events: a listener may freeze an account or change
-                        // balances while it runs, and both must still be honoured.
+                        // Re-checked after the events: a listener may delete or freeze an account
+                        // or change balances while it runs, and all must still be honoured.
+                        if (!accountRegistry.isLive(fromId, fromRecord) || !accountRegistry.isLive(toId, toRecord)) {
+                            return DirectTransferResult.failure(DirectTransferResult.Status.ACCOUNT_NOT_FOUND, scaled, "Account not found");
+                        }
                         if (fromRecord.isFrozen() || toRecord.isFrozen()) {
                             return DirectTransferResult.failure(DirectTransferResult.Status.FROZEN, scaled, "Account is frozen");
                         }
@@ -831,8 +834,11 @@ final class EconomyOperations {
                         return PayResult.cancelled();
                     }
 
-                    // Re-checked after the event: a listener is allowed to freeze the account or
-                    // change the balance while it runs, and both must still be honoured.
+                    // Re-checked after the event: a listener may delete or freeze an account or
+                    // change the balance while it runs, and all must still be honoured.
+                    if (!accountRegistry.isLive(fromId, fromRecord) || !accountRegistry.isLive(toId, toRecord)) {
+                        return PayResult.accountNotFound();
+                    }
                     if (fromRecord.isFrozen() || toRecord.isFrozen()) {
                         return PayResult.frozen();
                     }

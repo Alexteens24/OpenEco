@@ -873,6 +873,48 @@ class EconomyOperationsTest {
         assertEquals(0, new BigDecimal("30.00").compareTo(creditChanged.getNewBalance()));
     }
 
+    @Test
+    void payAbortsWhenSenderIsDeletedDuringPayEvent() {
+        UUID senderId = UUID.randomUUID();
+        UUID receiverId = UUID.randomUUID();
+        AccountRecord sender = account(senderId, "Sender", new BigDecimal("100.00"));
+        AccountRecord receiver = account(receiverId, "Receiver", new BigDecimal("10.00"));
+        registry.create(sender);
+        registry.create(receiver);
+        ops = buildOps(event -> {
+            if (event instanceof PayEvent) {
+                registry.remove(senderId, sender);
+            }
+        });
+
+        PayResult result = ops.pay(senderId, receiverId, new BigDecimal("25.00"));
+
+        assertEquals(PayResult.Status.ACCOUNT_NOT_FOUND, result.getStatus());
+        assertEquals(0, new BigDecimal("10.00").compareTo(receiver.getBalance()));
+        assertEquals(0, logged.size());
+    }
+
+    @Test
+    void directTransferAbortsWhenSenderIsDeletedDuringBalanceChangeEvent() {
+        UUID senderId = UUID.randomUUID();
+        UUID receiverId = UUID.randomUUID();
+        AccountRecord sender = account(senderId, "Sender", new BigDecimal("100.00"));
+        AccountRecord receiver = account(receiverId, "Receiver", new BigDecimal("10.00"));
+        registry.create(sender);
+        registry.create(receiver);
+        ops = buildOps(event -> {
+            if (event instanceof BalanceChangeEvent change && change.getPlayerId().equals(senderId)) {
+                registry.remove(senderId, sender);
+            }
+        });
+
+        DirectTransferResult result = ops.directTransfer(senderId, receiverId, config.currencyId(), new BigDecimal("25.00"));
+
+        assertEquals(DirectTransferResult.Status.ACCOUNT_NOT_FOUND, result.status());
+        assertEquals(0, new BigDecimal("10.00").compareTo(receiver.getBalance()));
+        assertEquals(0, logged.size());
+    }
+
     private static EconomyConfigSnapshot multiCurrencyConfig(BigDecimal gemsMaxBalance) {
         YamlConfiguration cfg = new YamlConfiguration();
         cfg.set("currencies.default", "coins");

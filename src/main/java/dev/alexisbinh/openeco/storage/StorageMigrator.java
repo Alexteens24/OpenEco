@@ -107,6 +107,17 @@ public final class StorageMigrator {
             File dataFolder,
             String defaultCurrencyId,
             DatabaseDialect defaultLocalDialect) throws SQLException {
+        DatabaseDialect dialect = resolveLocalTargetDialect(config, defaultLocalDialect);
+        String filename = switch (dialect) {
+            case H2 -> config.getString("storage.h2.file", "economy");
+            default -> config.getString("storage.sqlite.file", "economy.db");
+        };
+        return new JdbcAccountRepository(dialect, dataFolder.getAbsolutePath(), filename, defaultCurrencyId);
+    }
+
+    public static DatabaseDialect resolveLocalTargetDialect(
+            FileConfiguration config,
+            DatabaseDialect defaultLocalDialect) {
         DatabaseDialect fallback = defaultLocalDialect != null && defaultLocalDialect.isLocal()
                 ? defaultLocalDialect
                 : DatabaseDialect.SQLITE;
@@ -115,11 +126,7 @@ public final class StorageMigrator {
         if (!dialect.isLocal()) {
             throw new IllegalArgumentException("storage.migration.target-type must be sqlite or h2");
         }
-        String filename = switch (dialect) {
-            case H2 -> config.getString("storage.h2.file", "economy");
-            default -> config.getString("storage.sqlite.file", "economy.db");
-        };
-        return new JdbcAccountRepository(dialect, dataFolder.getAbsolutePath(), filename, defaultCurrencyId);
+        return dialect;
     }
 
     public static StorageMigrationStats scan(JdbcAccountRepository repository) throws SQLException {

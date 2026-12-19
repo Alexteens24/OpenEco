@@ -76,6 +76,7 @@ jobs:
           name: openeco-jars
           path: |
             build/libs/*.jar
+            !build/libs/*-plain.jar
             enhancements-addon/build/libs/*.jar
             proxy-addon/build/libs/*.jar
             migrator-addon/build/libs/*.jar

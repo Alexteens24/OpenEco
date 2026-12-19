@@ -89,21 +89,6 @@ public class PayCommand implements TabExecutor {
             return true;
         }
 
-        if (CommandAccountResolver.deferColdLookup(plugin, service, messages, payer, args[0],
-                () -> onCommand(sender, command, label, args.clone()))) return true;
-
-        var optTarget = service.findByName(args[0]);
-        if (optTarget.isEmpty()) {
-            messages.send(payer, "account-not-found", Placeholder.unparsed("player", args[0]));
-            return true;
-        }
-        var target = optTarget.get();
-
-        if (target.getId().equals(payer.getUniqueId())) {
-            messages.send(payer, "self-pay");
-            return true;
-        }
-
         AmountArgument.AmountParse parsed = AmountArgument.parse(args[1], false);
         if (!parsed.accepted()) {
             messages.send(payer, parsed.messageKey(), Placeholder.unparsed("reason", parsed.reason()));
@@ -120,9 +105,27 @@ public class PayCommand implements TabExecutor {
             }
         }
 
+        if (CommandAccountResolver.deferColdLookup(plugin, service, messages, payer, args[0],
+                () -> onCommand(sender, command, label, args.clone()))) return true;
+
+        var optTarget = service.findByName(args[0]);
+        if (optTarget.isEmpty()) {
+            messages.send(payer, "account-not-found", Placeholder.unparsed("player", args[0]));
+            return true;
+        }
+        var target = optTarget.get();
+
+        if (target.getId().equals(payer.getUniqueId())) {
+            messages.send(payer, "self-pay");
+            return true;
+        }
+
         BigDecimal confirmAbove = service.getPayConfirmAbove();
-        if (confirmAbove != null && amount.compareTo(confirmAbove) >= 0
-                && !consumeConfirmation(payer.getUniqueId(), target.getId(), currencyId, amount)) {
+        BigDecimal confirmAmount = confirmAbove != null
+                ? amount.setScale(service.getFractionalDigits(currencyId), java.math.RoundingMode.HALF_UP)
+                : amount;
+        if (confirmAbove != null && confirmAmount.compareTo(confirmAbove) >= 0
+                && !consumeConfirmation(payer.getUniqueId(), target.getId(), currencyId, confirmAmount)) {
             TransferPreviewResult preview = service.previewTransfer(
                     payer.getUniqueId(), target.getId(), currencyId, amount);
             if (!preview.isAllowed()) {
@@ -132,7 +135,7 @@ public class PayCommand implements TabExecutor {
             long now = System.currentTimeMillis();
             pendingConfirmations.entrySet().removeIf(entry -> entry.getValue().expiresAt() < now);
             pendingConfirmations.put(payer.getUniqueId(), new PendingConfirmation(
-                    target.getId(), currencyId, amount, now + service.getPayConfirmTimeoutMs()));
+                    target.getId(), currencyId, confirmAmount, now + service.getPayConfirmTimeoutMs()));
 
             String clickCommand = args.length == 3
                     ? CommandRefs.runCommand(plugin, command.getName(),

@@ -29,9 +29,11 @@ import java.util.UUID;
  * Fired before a /pay transaction is processed.
  * Cancelling this event aborts the transfer entirely.
  *
- * <p><strong>Threading note:</strong> This event is dispatched outside openeco's internal
- * locks. The transfer is revalidated when it is committed, so other concurrent operations can
- * still make the pay fail after this event if balances, cooldown, or limits change first.
+ * <p><strong>Threading note:</strong> This event is dispatched synchronously on the dispatch thread
+ * while OpenEco holds the participating account locks so concurrent payments cannot both pass a
+ * veto check against a stale balance. Listeners should only inspect state and optionally cancel
+ * the event — do not call account lifecycle, flush, or refresh methods, or block waiting on
+ * off-thread account access, as doing so can deadlock against the held locks.
  */
 public class PayEvent extends Event implements Cancellable {
 

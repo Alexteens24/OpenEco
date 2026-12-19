@@ -77,7 +77,11 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             return true;
         }
 
-        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+        if (amount.compareTo(BigDecimal.ZERO) <= 0
+                || amount.precision() > 30
+                || amount.scale() > 18
+                || amount.scale() < -18
+                || !api.isPersistableAmount(amount)) {
             String msg = config.getString("exchange.messages.invalid-amount", "<red>Invalid amount.");
             player.sendMessage(mm.deserialize(msg));
             return true;

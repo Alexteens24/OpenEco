@@ -67,6 +67,7 @@ class ExchangeCommandTest {
         when(plugin.getLogger()).thenReturn(logger);
         when(player.getUniqueId()).thenReturn(playerId);
         when(player.getName()).thenReturn("Alice");
+        when(api.isPersistableAmount(any())).thenCallRealMethod();
         subject = new ExchangeCommand(api, plugin);
     }
 
@@ -333,6 +334,19 @@ class ExchangeCommandTest {
 
         assertEquals(true, handled);
         verify(player, atLeastOnce()).sendMessage(any(Component.class));
+        verify(api, never()).convertCurrency(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void hugeScientificNotationAmountsAreRejectedBeforeScaling() {
+        setUpBasicCurrencies();
+
+        for (String bad : new String[]{"1e99999999", "1E+2147483648", "1E-1000000000"}) {
+            boolean handled = subject.onCommand(player, command, "exchange", new String[]{bad, "openeco", "gems"});
+            assertEquals(true, handled, bad);
+        }
+
+        verify(api, never()).canWithdraw(any(), any(), any());
         verify(api, never()).convertCurrency(any(), any(), any(), any(), any());
     }
 

@@ -331,9 +331,13 @@ public class HistoryCommand implements TabExecutor {
         String amount = service.format(entry.getAmount(), currencyId);
         String balance = service.format(entry.getBalanceAfter(), currencyId);
 
-        // /eco give|take|set|reset store their actor as "admin:<name>" or "console".
-        // Those entries keep the familiar lines; other sources (addon metadata) stay custom.
+        // /eco give|take|set|reset store their actor as "admin:<name>" or "console", and built-in
+        // exchanges store "to <id>" / "from <id>" in note with no source. Those entries keep the
+        // dedicated lines; other sources or notes (addon metadata) stay custom.
+        boolean builtInExchange = (entry.getType() == TransactionType.EXCHANGE_OUT
+                || entry.getType() == TransactionType.EXCHANGE_IN) && entry.getSource() == null;
         boolean customRendering = entry.hasMetadata()
+                && !builtInExchange
                 && (entry.getNote() != null || !isAdminType(entry.getType())
                     || !isAdminSource(entry.getSource()));
         if (customRendering) {

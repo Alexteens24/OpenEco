@@ -229,8 +229,18 @@ public interface OpenEcoApi {
         if (amount == null) {
             return false;
         }
-        if (amount.signum() != 0 && (long) amount.precision() - (long) amount.scale() > 23L) {
+        if (amount.signum() == 0) {
+            return true;
+        }
+        long intDigitsUpper = (long) amount.precision() - (long) amount.scale();
+        if (intDigitsUpper > 23L) {
             return false;
+        }
+        if (intDigitsUpper < -8L) {
+            return true;
+        }
+        if (amount.scale() <= 8) {
+            return intDigitsUpper <= 22L;
         }
         BigDecimal stored = amount.setScale(8, RoundingMode.HALF_UP);
         return Math.max(0, stored.precision() - 8) <= 22;

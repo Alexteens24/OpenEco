@@ -97,7 +97,7 @@ class EcoSyncCommandTest {
 
     @Test
     void acknowledgedFlushSendsRefresh() {
-        when(flushAckTracker.register(playerId)).thenReturn(pendingFlush(42L, FlushAckTracker.FlushOutcome.ACKNOWLEDGED));
+        when(flushAckTracker.registerManual(playerId, "survival")).thenReturn(pendingFlush(42L, FlushAckTracker.FlushOutcome.ACKNOWLEDGED));
 
         command.execute(invocation);
 
@@ -113,7 +113,7 @@ class EcoSyncCommandTest {
 
     @Test
     void timedOutFlushDoesNotSendRefresh() {
-        when(flushAckTracker.register(playerId)).thenReturn(pendingFlush(43L, FlushAckTracker.FlushOutcome.TIMED_OUT));
+        when(flushAckTracker.registerManual(playerId, "survival")).thenReturn(pendingFlush(43L, FlushAckTracker.FlushOutcome.TIMED_OUT));
 
         command.execute(invocation);
 
@@ -131,7 +131,7 @@ class EcoSyncCommandTest {
      */
     @Test
     void failedFlushDoesNotSendRefreshOrReportSuccess() {
-        when(flushAckTracker.register(playerId)).thenReturn(pendingFlush(44L, FlushAckTracker.FlushOutcome.FLUSH_FAILED));
+        when(flushAckTracker.registerManual(playerId, "survival")).thenReturn(pendingFlush(44L, FlushAckTracker.FlushOutcome.FLUSH_FAILED));
 
         command.execute(invocation);
 
@@ -146,7 +146,7 @@ class EcoSyncCommandTest {
     /** A superseded sync must not report success before the newer flush has completed. */
     @Test
     void supersededSyncDoesNotSendRefresh() {
-        when(flushAckTracker.register(playerId)).thenReturn(pendingFlush(45L, FlushAckTracker.FlushOutcome.SUPERSEDED));
+        when(flushAckTracker.registerManual(playerId, "survival")).thenReturn(pendingFlush(45L, FlushAckTracker.FlushOutcome.SUPERSEDED));
 
         command.execute(invocation);
 
@@ -159,13 +159,13 @@ class EcoSyncCommandTest {
     @Test
     void unreachableBackendDoesNotSendRefresh() {
         CompletableFuture<FlushAckTracker.FlushOutcome> pending = new CompletableFuture<>();
-        when(flushAckTracker.register(playerId)).thenReturn(new FlushAckTracker.PendingFlush(46L, pending));
+        when(flushAckTracker.registerManual(playerId, "survival")).thenReturn(new FlushAckTracker.PendingFlush(46L, pending));
         org.mockito.Mockito.doThrow(new IllegalStateException("Not connected to server!"))
                 .when(connection).sendPluginMessage(eq(PlayerServerSwitchListener.CHANNEL), any(byte[].class));
 
         command.execute(invocation);
 
-        verify(flushAckTracker).reportFailure(playerId, 46L);
+        verify(flushAckTracker).reportFailure(playerId, 46L, "survival");
         verify(logger).error("Manual sync for {} ({}) could not reach {}: {}",
                 "Alice", playerId, "survival", "Not connected to server!");
         // The initial "Syncing..." line plus the honest failure — never a success or refresh.

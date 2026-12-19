@@ -102,6 +102,22 @@ class AmountBoundsTest {
                 () -> assertFalse(AmountBounds.fitsColumn(new BigDecimal("12345678901234567890123"))));
     }
 
+    @Test
+    void rejectsHugeNegativeScaleWithoutUnderflowing() {
+        BigDecimal minScale = new BigDecimal("1E+2147483648");
+        assertAll(
+                () -> assertEquals(Integer.MIN_VALUE, minScale.scale()),
+                () -> assertFalse(AmountBounds.fitsColumn(minScale)),
+                () -> assertThrows(IllegalArgumentException.class, () -> AmountBounds.requirePersistable(minScale)));
+    }
+
+    @Test
+    void acceptsTinyPositiveScaleThatRoundsToZeroWithoutHugeAllocation() {
+        BigDecimal tiny = new BigDecimal("1E-1000000000");
+        assertTrue(AmountBounds.fitsColumn(tiny));
+        assertSame(tiny, AmountBounds.requirePersistable(tiny));
+    }
+
     private static org.junit.jupiter.api.function.Executable digits(String raw, int expected) {
         BigDecimal amount = new BigDecimal(raw);
         return () -> assertEquals(expected, AmountBounds.integerDigits(amount),

@@ -50,7 +50,10 @@ public class PlayerConnectionListener implements Listener {
     private final Messages messages;
     private final Logger log;
     private final JavaPlugin plugin;
-    private final ConcurrentHashMap<UUID, AccountService.PreparedLoginAccount> loginPins = new ConcurrentHashMap<>();
+    private record LoginPin(AsyncPlayerPreLoginEvent event, AccountService.PreparedLoginAccount prepared) {
+    }
+
+    private final ConcurrentHashMap<UUID, LoginPin> loginPins = new ConcurrentHashMap<>();
 
     public PlayerConnectionListener(AccountService service, Messages messages, Logger log, JavaPlugin plugin) {
         this.service = service;
@@ -89,13 +92,14 @@ public class PlayerConnectionListener implements Listener {
         // Replaces any earlier pin atomically; the displaced pin belongs to a concurrent
         // pre-login for the same UUID and must be released here or it leaks its lease and
         // permanently blocks cross-server refreshes for this account.
-        AccountService.PreparedLoginAccount previous = loginPins.put(id, prepared);
+        LoginPin pin = new LoginPin(event, prepared);
+        LoginPin previous = loginPins.put(id, pin);
         if (previous != null) {
-            previous.close();
+            previous.prepared().close();
         }
         if (plugin != null) {
             plugin.getServer().getAsyncScheduler().runDelayed(plugin, ignored -> {
-                if (loginPins.remove(id, prepared)) prepared.close();
+                if (loginPins.remove(id, pin)) pin.prepared().close();
             }, 30L, TimeUnit.SECONDS);
         }
     }
@@ -105,9 +109,10 @@ public class PlayerConnectionListener implements Listener {
     public void onPreLoginMonitor(AsyncPlayerPreLoginEvent event) {
         AsyncPlayerPreLoginEvent.Result loginResult = event.getLoginResult();
         if (loginResult != null && loginResult != AsyncPlayerPreLoginEvent.Result.ALLOWED) {
-            AccountService.PreparedLoginAccount pin = loginPins.remove(event.getUniqueId());
-            if (pin != null) {
-                pin.close();
+            UUID id = event.getUniqueId();
+            LoginPin pin = loginPins.get(id);
+            if (pin != null && pin.event() == event && loginPins.remove(id, pin)) {
+                pin.prepared().close();
             }
         }
     }
@@ -121,11 +126,11 @@ public class PlayerConnectionListener implements Listener {
             }
             // A prior pre-login that aborted before PlayerJoinEvent keeps its lease in loginPins
             // for up to 30s; release only that stale pre-login pin so reconnects are not locked out.
-            AccountService.PreparedLoginAccount stalePin = loginPins.get(id);
+            LoginPin stalePin = loginPins.get(id);
             if (stalePin == null || !loginPins.remove(id, stalePin)) {
                 throw error;
             }
-            stalePin.close();
+            stalePin.prepared().close();
             return service.prepareLoginAccount(id, name);
         }
     }
@@ -134,12 +139,12 @@ public class PlayerConnectionListener implements Listener {
     public void onJoin(PlayerJoinEvent event) {
         UUID uuid = event.getPlayer().getUniqueId();
         service.markAccountOnline(uuid);
-        AccountService.PreparedLoginAccount prepared = loginPins.remove(uuid);
-        if (prepared != null) {
-            if (prepared.status() == AccountService.LoginAccountStatus.READY_WITH_STALE_NAME) {
+        LoginPin pin = loginPins.remove(uuid);
+        if (pin != null) {
+            if (pin.prepared().status() == AccountService.LoginAccountStatus.READY_WITH_STALE_NAME) {
                 messages.send(event.getPlayer(), "account-sync-failed");
             }
-            prepared.close();
+            pin.prepared().close();
         }
         handleJoinPresence(event.getPlayer(), uuid);
     }
@@ -148,8 +153,8 @@ public class PlayerConnectionListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         UUID uuid = event.getPlayer().getUniqueId();
-        AccountService.PreparedLoginAccount prepared = loginPins.remove(uuid);
-        if (prepared != null) prepared.close();
+        LoginPin pin = loginPins.remove(uuid);
+        if (pin != null) pin.prepared().close();
         service.markAccountOffline(uuid);
         if (plugin != null) {
             if (service.isCrossServerEnabled() || service.isLazyAccountModeEnabled()) {

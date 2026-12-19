@@ -74,14 +74,14 @@ public class EcoSyncCommand implements SimpleCommand {
                     "Syncing " + player.getUsername() + " on " + serverName + "...",
                     NamedTextColor.GRAY));
 
-            FlushAckTracker.PendingFlush pendingFlush = flushAckTracker.register(uuid);
+            FlushAckTracker.PendingFlush pendingFlush = flushAckTracker.registerManual(uuid, serverName);
             try {
                 conn.sendPluginMessage(PlayerServerSwitchListener.CHANNEL,
                         PlayerServerSwitchListener.encode("flush " + uuid + " " + pendingFlush.token()));
             } catch (RuntimeException error) {
                 logger.error("Manual sync for {} ({}) could not reach {}: {}",
                         player.getUsername(), uuid, serverName, error.getMessage());
-                flushAckTracker.reportFailure(uuid, pendingFlush.token());
+                flushAckTracker.reportFailure(uuid, pendingFlush.token(), serverName);
                 source.sendMessage(Component.text(
                         "Could not reach " + serverName + " to save " + player.getUsername()
                         + "'s balance. Nothing was refreshed.",

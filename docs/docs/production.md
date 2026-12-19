@@ -128,7 +128,7 @@ After a restore, verify `/balance`, `/history`, `/baltop`, and any Vault or Plac
 - Balance mutations apply in memory immediately.
 - Dirty balances flush on the autosave interval and on normal shutdown.
 - An unclean stop can lose up to one autosave interval of recent balance changes.
-- Network mode requests an immediate flush on handoff, but this is best-effort — not global real-time replication.
+- Network mode suspends server switches until the origin backend confirms the flush (fail-closed; see below). Disconnect flushes remain best-effort, and this is not global real-time replication.
 
 ## Telemetry
 

@@ -135,6 +135,88 @@ class MigrateCommandFormattingTest {
                 "sqlitetopostgresql", "postgresqltosqlite"), completions);
     }
 
+    @Test
+    void storageMigrationAbortsWhenFlushDirtyFails() throws Exception {
+        OpenEcoPlugin plugin = mock(OpenEcoPlugin.class);
+        Server server = mock(Server.class);
+        org.bukkit.configuration.file.YamlConfiguration config = new org.bukkit.configuration.file.YamlConfiguration();
+        config.set("storage.type", "sqlite");
+        config.set("storage.sqlite.file", "economy.db");
+        config.set("storage.mysql.host", "127.0.0.1");
+        config.set("storage.mysql.database", "openeco");
+        when(plugin.getConfig()).thenReturn(config);
+        when(plugin.getServer()).thenReturn(server);
+        when(plugin.getLogger()).thenReturn(Logger.getLogger("migrate-cmd-test"));
+        io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler globalScheduler =
+                mock(io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler.class);
+        when(server.getGlobalRegionScheduler()).thenReturn(globalScheduler);
+        org.mockito.Mockito.doAnswer(inv -> {
+            inv.<Consumer<ScheduledTask>>getArgument(1).accept(mock(ScheduledTask.class));
+            return null;
+        }).when(globalScheduler).run(eq(plugin), any());
+
+        AccountService service = mock(AccountService.class);
+        when(service.flushDirty()).thenReturn(false);
+
+        dev.alexisbinh.openeco.storage.JdbcAccountRepository source =
+                mock(dev.alexisbinh.openeco.storage.JdbcAccountRepository.class);
+        dev.alexisbinh.openeco.storage.JdbcAccountRepository target =
+                mock(dev.alexisbinh.openeco.storage.JdbcAccountRepository.class);
+        when(source.dialect()).thenReturn(dev.alexisbinh.openeco.storage.DatabaseDialect.SQLITE);
+        when(source.countAllAccounts()).thenReturn(1);
+        when(source.countTransactions()).thenReturn(0);
+
+        CommandSender sender = mock(CommandSender.class);
+        MigrateCommand subject = new MigrateCommand(plugin, service, null, mock(MigrateCommand.MigrationBridge.class));
+
+        subject.runStorageMigration(sender, source, target,
+                dev.alexisbinh.openeco.storage.DatabaseDialect.MYSQL, false, false, false);
+
+        verify(service).flushDirty();
+        verify(source, never()).loadBatches(org.mockito.ArgumentMatchers.anyInt(), any());
+        ArgumentCaptor<Component> msg = ArgumentCaptor.forClass(Component.class);
+        verify(sender).sendMessage(msg.capture());
+        assertTrue(plain(msg.getValue()).contains("Failed to flush dirty"), plain(msg.getValue()));
+    }
+
+    @Test
+    void remoteToLocalBlocksOverwritingActiveLocalDatabaseEvenWithBackupSourceConfigured() throws Exception {
+        OpenEcoPlugin plugin = mock(OpenEcoPlugin.class);
+        Server server = mock(Server.class);
+        AsyncScheduler asyncScheduler = mock(AsyncScheduler.class);
+        io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler globalScheduler =
+                mock(io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler.class);
+        org.bukkit.configuration.file.YamlConfiguration config = new org.bukkit.configuration.file.YamlConfiguration();
+        config.set("storage.type", "sqlite");
+        config.set("storage.sqlite.file", "economy.db");
+        config.set("storage.migration.source-file", "old-backup.db");
+        when(plugin.getConfig()).thenReturn(config);
+        when(plugin.getServer()).thenReturn(server);
+        when(plugin.getLogger()).thenReturn(Logger.getLogger("migrate-cmd-test"));
+        when(server.getAsyncScheduler()).thenReturn(asyncScheduler);
+        when(server.getGlobalRegionScheduler()).thenReturn(globalScheduler);
+        org.mockito.Mockito.doAnswer(inv -> {
+            inv.<Consumer<ScheduledTask>>getArgument(1).accept(mock(ScheduledTask.class));
+            return null;
+        }).when(asyncScheduler).runNow(eq(plugin), any());
+        org.mockito.Mockito.doAnswer(inv -> {
+            inv.<Consumer<ScheduledTask>>getArgument(1).accept(mock(ScheduledTask.class));
+            return null;
+        }).when(globalScheduler).run(eq(plugin), any());
+
+        CommandSender sender = mock(CommandSender.class);
+        when(sender.hasPermission("openeco.migrator.admin")).thenReturn(true);
+        MigrateCommand subject = new MigrateCommand(plugin, mock(AccountService.class), null, mock(MigrateCommand.MigrationBridge.class));
+
+        subject.onCommand(sender, mock(Command.class), "openecomigrate", new String[]{"mysqltosqlite"});
+
+        ArgumentCaptor<Component> msg = ArgumentCaptor.forClass(Component.class);
+        verify(sender, org.mockito.Mockito.atLeastOnce()).sendMessage(msg.capture());
+        String all = msg.getAllValues().stream().map(MigrateCommandFormattingTest::plain)
+                .reduce("", (a, b) -> a + "\n" + b);
+        assertTrue(all.toLowerCase(java.util.Locale.ROOT).contains("active local database"), all);
+    }
+
     private static String plain(Component component) {
         return PlainTextComponentSerializer.plainText().serialize(component);
     }

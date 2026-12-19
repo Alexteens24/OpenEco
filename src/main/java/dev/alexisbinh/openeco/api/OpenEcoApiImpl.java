@@ -768,7 +768,7 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
 
     private static BigDecimal requireAmount(BigDecimal amount) {
         Objects.requireNonNull(amount, "amount");
-        if (amount.precision() > 30 || Math.abs(amount.scale()) > 18) {
+        if (amount.precision() > 30 || amount.scale() > 18 || amount.scale() < -18) {
             throw new IllegalArgumentException("amount scale or precision is out of supported range");
         }
         return AmountBounds.requirePersistable(amount);

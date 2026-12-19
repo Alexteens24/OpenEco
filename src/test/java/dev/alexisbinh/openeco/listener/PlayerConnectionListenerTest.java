@@ -267,6 +267,33 @@ class PlayerConnectionListenerTest {
     }
 
     @Test
+    void disallowedConcurrentPreLoginDoesNotCloseAnotherLoginsPin() {
+        UUID accountId = UUID.randomUUID();
+        AsyncPlayerPreLoginEvent firstEvent = mock(AsyncPlayerPreLoginEvent.class);
+        AsyncPlayerPreLoginEvent secondEvent = mock(AsyncPlayerPreLoginEvent.class);
+        when(firstEvent.getUniqueId()).thenReturn(accountId);
+        when(firstEvent.getName()).thenReturn("Alice");
+        when(firstEvent.getLoginResult()).thenReturn(AsyncPlayerPreLoginEvent.Result.ALLOWED);
+        when(secondEvent.getUniqueId()).thenReturn(accountId);
+        when(secondEvent.getLoginResult()).thenReturn(AsyncPlayerPreLoginEvent.Result.KICK_BANNED);
+        when(service.prepareLoginAccount(accountId, "Alice")).thenReturn(prepared);
+
+        listener.onPreLogin(firstEvent);
+        listener.onPreLogin(secondEvent);
+        listener.onPreLoginMonitor(secondEvent);
+
+        verify(prepared, never()).close();
+
+        when(joinEvent.getPlayer()).thenReturn(player);
+        when(player.getUniqueId()).thenReturn(accountId);
+        when(prepared.status()).thenReturn(AccountService.LoginAccountStatus.READY);
+        listener.onJoin(joinEvent);
+
+        verify(service).markAccountOnline(accountId);
+        verify(prepared).close();
+    }
+
+    @Test
     void onQuitHandlesNullPluginGracefullyEvenWhenFlushModeIsEnabled() {
         UUID accountId = UUID.randomUUID();
         when(player.getUniqueId()).thenReturn(accountId);

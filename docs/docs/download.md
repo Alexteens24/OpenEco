@@ -23,7 +23,7 @@ Build addons from source or download them from release artifacts when available:
 |---|---|
 | `OpenEcoMigrator-<version>.jar` | Import balances from other economy plugins |
 | `OpenEcoEnhancements-<version>.jar` | Interest, pay limits, perm caps, `/exchange` |
-| `OpenEco-Proxy-<version>.jar` | Velocity proxy handoff helper |
+| `proxy-addon-<version>.jar` | Velocity proxy handoff helper |
 
 Build all artifacts locally:
 
@@ -36,7 +36,7 @@ Output paths:
 - `build/libs/OpenEco-<version>.jar`
 - `migrator-addon/build/libs/OpenEcoMigrator-<version>.jar`
 - `enhancements-addon/build/libs/OpenEcoEnhancements-<version>.jar`
-- `proxy-addon/build/libs/OpenEco-Proxy-<version>.jar`
+- `proxy-addon/build/libs/proxy-addon-<version>.jar`
 
 ## Requirements
 

@@ -93,14 +93,14 @@ class PlayerServerSwitchListenerTest {
 
     @Test
     void preConnectAllowedWithCurrentServerRegistersFlushAndSuspendsEvent() {
-        when(flushAckTracker.register(playerId)).thenReturn(pendingFlush(7L, FlushAckTracker.FlushOutcome.ACKNOWLEDGED));
+        when(flushAckTracker.register(playerId, "survival")).thenReturn(pendingFlush(7L, FlushAckTracker.FlushOutcome.ACKNOWLEDGED));
 
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, originalServer);
 
         EventTask task = listener.onServerPreConnect(event);
 
         assertNotNull(task);
-        verify(flushAckTracker).register(playerId);
+        verify(flushAckTracker).register(playerId, "survival");
 
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         verify(currentConnection).sendPluginMessage(eq(PlayerServerSwitchListener.CHANNEL), payload.capture());
@@ -110,7 +110,7 @@ class PlayerServerSwitchListenerTest {
 
     @Test
     void preConnectTimeoutCancelsSwitchAndSendsErrorMessage() {
-        when(flushAckTracker.register(playerId)).thenReturn(pendingFlush(8L, FlushAckTracker.FlushOutcome.TIMED_OUT));
+        when(flushAckTracker.register(playerId, "survival")).thenReturn(pendingFlush(8L, FlushAckTracker.FlushOutcome.TIMED_OUT));
 
         ServerPreConnectEvent event = new ServerPreConnectEvent(player, originalServer);
 
@@ -133,11 +133,11 @@ class PlayerServerSwitchListenerTest {
     @Test
     void preConnectDeniesSwitchWhenFlushCannotBeSent() {
         CompletableFuture<FlushAckTracker.FlushOutcome> pending = new CompletableFuture<>();
-        when(flushAckTracker.register(playerId)).thenReturn(new FlushAckTracker.PendingFlush(9L, pending));
+        when(flushAckTracker.register(playerId, "survival")).thenReturn(new FlushAckTracker.PendingFlush(9L, pending));
         doAnswer(invocation -> {
             pending.complete(FlushAckTracker.FlushOutcome.FLUSH_FAILED);
             return null;
-        }).when(flushAckTracker).reportFailure(playerId, 9L);
+        }).when(flushAckTracker).reportFailure(playerId, 9L, "survival");
         doThrow(new IllegalStateException("Not connected to server!"))
                 .when(currentConnection).sendPluginMessage(eq(PlayerServerSwitchListener.CHANNEL), any(byte[].class));
 
@@ -146,11 +146,30 @@ class PlayerServerSwitchListenerTest {
         EventTask task = listener.onServerPreConnect(event);
 
         assertNull(task, "the event must not be suspended once the flush failed to send");
-        verify(flushAckTracker).reportFailure(playerId, 9L);
+        verify(flushAckTracker).reportFailure(playerId, 9L, "survival");
         assertEquals(ServerPreConnectEvent.ServerResult.denied(), event.getResult());
         verify(player).sendMessage(Component.text(
                 "Your balance could not be saved right now, so the server switch was cancelled. Please try again.",
                 NamedTextColor.RED));
+    }
+
+    @Test
+    void preConnectDeniesSwitchWhenFlushCannotBeSentEvenIfSuperseded() {
+        CompletableFuture<FlushAckTracker.FlushOutcome> pending = new CompletableFuture<>();
+        when(flushAckTracker.register(playerId, "survival")).thenReturn(new FlushAckTracker.PendingFlush(10L, pending));
+        doAnswer(invocation -> {
+            pending.complete(FlushAckTracker.FlushOutcome.SUPERSEDED);
+            return null;
+        }).when(flushAckTracker).reportFailure(playerId, 10L, "survival");
+        doThrow(new IllegalStateException("Not connected to server!"))
+                .when(currentConnection).sendPluginMessage(eq(PlayerServerSwitchListener.CHANNEL), any(byte[].class));
+
+        ServerPreConnectEvent event = new ServerPreConnectEvent(player, originalServer);
+
+        EventTask task = listener.onServerPreConnect(event);
+
+        assertNull(task);
+        assertEquals(ServerPreConnectEvent.ServerResult.denied(), event.getResult());
     }
 
     @Test
@@ -189,7 +208,7 @@ class PlayerServerSwitchListenerTest {
         listener.onPluginMessage(event);
 
         verify(event).setResult(PluginMessageEvent.ForwardResult.handled());
-        verify(flushAckTracker).acknowledge(playerId, 42L);
+        verify(flushAckTracker).acknowledge(playerId, 42L, "survival");
     }
 
     @Test
@@ -201,7 +220,7 @@ class PlayerServerSwitchListenerTest {
 
         listener.onPluginMessage(event);
 
-        verify(flushAckTracker).reportFailure(playerId, 43L);
+        verify(flushAckTracker).reportFailure(playerId, 43L, "survival");
     }
 
     @Test
@@ -213,7 +232,7 @@ class PlayerServerSwitchListenerTest {
 
         listener.onPluginMessage(event);
 
-        verify(flushAckTracker).acknowledge(playerId);
+        verify(flushAckTracker).acknowledge(playerId, "survival");
     }
 
     @Test

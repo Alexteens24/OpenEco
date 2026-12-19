@@ -94,6 +94,8 @@ class HistoryCommandTest {
         messagesConfig.set("messages.unknown-currency", "unknown-currency");
         messagesConfig.set("messages.history-error", "history-error");
         messagesConfig.set("messages.history-give", "give src=<source> amount=<amount>");
+        messagesConfig.set("messages.history-exchange-out", "ex-out <amount> (<note>)");
+        messagesConfig.set("messages.history-exchange-in", "ex-in <amount> (<note>)");
         messagesConfig.set("messages.history-custom", "custom src=<source>");
 
         historyCommand = new HistoryCommand(service, plugin, new Messages(messagesConfig));
@@ -193,5 +195,58 @@ class HistoryCommandTest {
                 .map(PlainTextComponentSerializer.plainText()::serialize)
                 .reduce("", (a, b) -> a + "\n" + b);
         assertTrue(rendered.contains("custom src=quest-plugin"), rendered);
+    }
+
+    @Test
+    void builtInExchangeEntriesRenderDedicatedExchangeMessages() throws Exception {
+        UUID selfId = UUID.randomUUID();
+        when(player.getUniqueId()).thenReturn(selfId);
+        when(player.getName()).thenReturn("Caller");
+        when(service.hasCurrency("coins")).thenReturn(true);
+        when(service.countTransactions(selfId, "coins")).thenReturn(2);
+        long now = System.currentTimeMillis();
+        when(service.getTransactions(selfId, "coins", 1, 10)).thenReturn(List.of(
+                new TransactionEntry(TransactionType.EXCHANGE_OUT, null, selfId,
+                        new BigDecimal("10"), new BigDecimal("100"), new BigDecimal("90"),
+                        now, null, "to gems", "coins"),
+                new TransactionEntry(TransactionType.EXCHANGE_IN, null, selfId,
+                        new BigDecimal("5"), new BigDecimal("0"), new BigDecimal("5"),
+                        now - 1, null, "from coins", "coins")));
+        when(service.loadAccountNames(any())).thenReturn(Map.of());
+        when(service.format(any(BigDecimal.class), anyString())).thenAnswer(inv -> inv.<BigDecimal>getArgument(0).toPlainString());
+
+        historyCommand.onCommand(player, command, "history", new String[]{"self"});
+
+        ArgumentCaptor<Component> captor = ArgumentCaptor.forClass(Component.class);
+        verify(player, atLeastOnce()).sendMessage(captor.capture());
+        String rendered = captor.getAllValues().stream()
+                .map(PlainTextComponentSerializer.plainText()::serialize)
+                .reduce("", (a, b) -> a + "\n" + b);
+        assertTrue(rendered.contains("ex-out 10 (to gems)"), rendered);
+        assertTrue(rendered.contains("ex-in 5 (from coins)"), rendered);
+    }
+
+    @Test
+    void customSourcedExchangeStillRendersCustomLine() throws Exception {
+        UUID selfId = UUID.randomUUID();
+        when(player.getUniqueId()).thenReturn(selfId);
+        when(player.getName()).thenReturn("Caller");
+        when(service.hasCurrency("coins")).thenReturn(true);
+        when(service.countTransactions(selfId, "coins")).thenReturn(1);
+        when(service.getTransactions(selfId, "coins", 1, 10)).thenReturn(List.of(
+                new TransactionEntry(TransactionType.EXCHANGE_OUT, null, selfId,
+                        new BigDecimal("10"), new BigDecimal("100"), new BigDecimal("90"),
+                        System.currentTimeMillis(), "npc-trader", "to gems", "coins")));
+        when(service.loadAccountNames(any())).thenReturn(Map.of());
+        when(service.format(any(BigDecimal.class), anyString())).thenAnswer(inv -> inv.<BigDecimal>getArgument(0).toPlainString());
+
+        historyCommand.onCommand(player, command, "history", new String[]{"self"});
+
+        ArgumentCaptor<Component> captor = ArgumentCaptor.forClass(Component.class);
+        verify(player, atLeastOnce()).sendMessage(captor.capture());
+        String rendered = captor.getAllValues().stream()
+                .map(PlainTextComponentSerializer.plainText()::serialize)
+                .reduce("", (a, b) -> a + "\n" + b);
+        assertTrue(rendered.contains("custom src=npc-trader"), rendered);
     }
 }

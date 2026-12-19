@@ -26,14 +26,17 @@ import java.math.BigDecimal;
 import java.util.UUID;
 
 /**
- * Fired before a balance change is applied (give, take, set, reset).
+ * Fired before a balance change is applied (admin give, take, set, reset, API/Vault direct
+ * transfers with {@link Reason#PAY_SENT}/{@link Reason#PAY_RECEIVED}, and currency conversions
+ * with {@link Reason#EXCHANGE_OUT}/{@link Reason#EXCHANGE_IN}).
  * Cancelling this event prevents the change from taking effect.
- * Not fired for /pay — use {@link PayEvent} for that.
+ * The {@code /pay} command fires {@link PayEvent} instead.
  *
- * <p><strong>Threading note:</strong> This event is dispatched outside openeco's
- * internal locks. The old and new balance fields describe the proposed change at dispatch
- * time. If another operation races before the mutation is committed, the actual applied
- * balances may differ; {@link BalanceChangedEvent} is the authoritative post-commit state.
+ * <p><strong>Threading note:</strong> This event is dispatched synchronously on the dispatch thread
+ * while OpenEco holds the participating account lock(s). Listeners should avoid calling account
+ * lifecycle, flush, or refresh methods, or blocking on off-thread account access, as doing so can
+ * deadlock against the held locks. {@link BalanceChangedEvent} carries the authoritative
+ * post-commit state.
  */
 public class BalanceChangeEvent extends Event implements Cancellable {
 

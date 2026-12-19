@@ -75,7 +75,8 @@ public class PlayerServerSwitchListener {
         ServerConnection currentServer = current.get();
         UUID uuid = event.getPlayer().getUniqueId();
         String originServer = currentServer.getServerInfo().getName();
-        FlushAckTracker.PendingFlush pendingFlush = flushAckTracker.register(uuid);
+        FlushAckTracker.PendingFlush pendingFlush = flushAckTracker.register(uuid, originServer);
+        java.util.concurrent.atomic.AtomicBoolean denied = new java.util.concurrent.atomic.AtomicBoolean();
         java.util.concurrent.CompletableFuture<Void> flushDone = pendingFlush.future()
                 .thenAccept(outcome -> {
                 // Only ACKNOWLEDGED means the balance is durable. Anything else must not let the
@@ -86,24 +87,31 @@ public class PlayerServerSwitchListener {
                     return;
                 }
                 if (outcome == FlushAckTracker.FlushOutcome.TIMED_OUT) {
-                    logger.warn("Timed out waiting for flush ack from {} for player {}. Cancelling server switch to prevent stale data.",
-                            originServer, uuid);
-                    deny(event, "Failed to save your economy data in time. Please try switching servers again.");
+                    if (denied.compareAndSet(false, true)) {
+                        logger.warn("Timed out waiting for flush ack from {} for player {}. Cancelling server switch to prevent stale data.",
+                                originServer, uuid);
+                        deny(event, "Failed to save your economy data in time. Please try switching servers again.");
+                    }
                 } else if (outcome == FlushAckTracker.FlushOutcome.FLUSH_FAILED) {
-                    logger.error("Server {} reported a failed balance flush for player {}. Cancelling server switch.",
-                            originServer, uuid);
-                    deny(event, "Your balance could not be saved right now, so the server switch was cancelled. Please try again.");
+                    if (denied.compareAndSet(false, true)) {
+                        logger.error("Server {} reported a failed balance flush for player {}. Cancelling server switch.",
+                                originServer, uuid);
+                        deny(event, "Your balance could not be saved right now, so the server switch was cancelled. Please try again.");
+                    }
                 }
             });
         try {
             currentServer.sendPluginMessage(CHANNEL, encode("flush " + uuid + " " + pendingFlush.token()));
         } catch (RuntimeException error) {
-            // The connection to the origin server is already dead. Fail closed: without a flush
-            // the destination would load a stale balance. reportFailure also resolves the
-            // pending wait, which denies the switch through the handler above.
+            // The connection to the origin server is already dead. Fail closed: even if another
+            // flush superseded this entry between register() and here, this event must still be
+            // denied instead of letting the destination load a stale balance.
             logger.error("Failed to send flush to {} for player {}: {}",
                     originServer, uuid, error.getMessage());
-            flushAckTracker.reportFailure(uuid, pendingFlush.token());
+            flushAckTracker.reportFailure(uuid, pendingFlush.token(), originServer);
+            if (denied.compareAndSet(false, true)) {
+                deny(event, "Your balance could not be saved right now, so the server switch was cancelled. Please try again.");
+            }
             return null;
         }
         logger.debug("Sent flush to {} for player {} — waiting for ack",
@@ -142,6 +150,7 @@ public class PlayerServerSwitchListener {
         boolean failed = msg.startsWith("flushfailed ");
         if (!failed && !msg.startsWith("flushed ")) return;
 
+        String sourceServer = source.getServerInfo().getName();
         String[] parts = msg.substring(failed ? "flushfailed ".length() : "flushed ".length())
                 .trim().split("\\s+", 2);
         try {
@@ -149,23 +158,23 @@ public class PlayerServerSwitchListener {
             if (parts.length >= 2) {
                 long token = Long.parseLong(parts[1]);
                 if (failed) {
-                    flushAckTracker.reportFailure(uuid, token);
+                    flushAckTracker.reportFailure(uuid, token, sourceServer);
                     logger.debug("Received flush failure from backend {} for player {} (token {})",
-                            source.getServerInfo().getName(), uuid, token);
+                            sourceServer, uuid, token);
                 } else {
-                    flushAckTracker.acknowledge(uuid, token);
+                    flushAckTracker.acknowledge(uuid, token, sourceServer);
                     logger.debug("Received flush ack from backend {} for player {} (token {})",
-                            source.getServerInfo().getName(), uuid, token);
+                            sourceServer, uuid, token);
                 }
             } else if (failed) {
                 // Tokenless ack from an older backend: keep compatibility, accept it.
-                flushAckTracker.reportFailure(uuid);
+                flushAckTracker.reportFailure(uuid, sourceServer);
                 logger.debug("Received tokenless flush failure from backend {} for player {}",
-                        source.getServerInfo().getName(), uuid);
+                        sourceServer, uuid);
             } else {
-                flushAckTracker.acknowledge(uuid);
+                flushAckTracker.acknowledge(uuid, sourceServer);
                 logger.debug("Received tokenless flush ack from backend {} for player {}",
-                        source.getServerInfo().getName(), uuid);
+                        sourceServer, uuid);
             }
         } catch (IllegalArgumentException ignored) {
             // Malformed UUID or token from backend — ignore safely.

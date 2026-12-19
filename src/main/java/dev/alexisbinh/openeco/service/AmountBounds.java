@@ -67,7 +67,23 @@ public final class AmountBounds {
      * @return true when the amount fits the balance column and can be persisted
      */
     public static boolean fitsColumn(BigDecimal amount) {
-        return fitsIntegerBudgetQuick(amount) && integerDigits(amount) <= MAX_INTEGER_DIGITS;
+        if (amount == null) {
+            return false;
+        }
+        if (amount.signum() == 0) {
+            return true;
+        }
+        long intDigitsUpper = (long) amount.precision() - (long) amount.scale();
+        if (intDigitsUpper > MAX_INTEGER_DIGITS + 1L) {
+            return false;
+        }
+        if (intDigitsUpper < -COLUMN_SCALE) {
+            return true;
+        }
+        if (amount.scale() <= COLUMN_SCALE) {
+            return intDigitsUpper <= MAX_INTEGER_DIGITS;
+        }
+        return integerDigits(amount) <= MAX_INTEGER_DIGITS;
     }
 
     /**
@@ -76,8 +92,14 @@ public final class AmountBounds {
      * @throws IllegalArgumentException when the amount exceeds {@link #MAX_INTEGER_DIGITS}
      */
     public static BigDecimal requirePersistable(BigDecimal amount) {
+        if (amount == null) {
+            throw new IllegalArgumentException("amount must not be null");
+        }
         if (!fitsColumn(amount)) {
-            throw new IllegalArgumentException("amount has " + integerDigits(amount)
+            String digits = fitsIntegerBudgetQuick(amount)
+                    ? String.valueOf(integerDigits(amount))
+                    : String.valueOf((long) amount.precision() - (long) amount.scale());
+            throw new IllegalArgumentException("amount has " + digits
                     + " integer digits but storage supports at most " + MAX_INTEGER_DIGITS
                     + " (balance column is DECIMAL(" + COLUMN_PRECISION + "," + COLUMN_SCALE + "))");
         }

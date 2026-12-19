@@ -300,13 +300,24 @@ public final class MigrateCommand implements TabExecutor {
     private boolean handleRemoteToLocal(CommandSender sender, StorageRoute route, boolean scan,
                                         boolean dryRun, boolean overwrite) throws Exception {
         DatabaseDialect active = activeDialect();
-        if (active.isLocal() && !usesBackupSource()) {
-            String remoteName = route.remoteDialect().name().toLowerCase(Locale.ROOT);
-            reply(sender, MM.deserialize(
-                    "<red>Active storage is already local. Use <white>/openecomigrate "
-                            + active.name().toLowerCase(Locale.ROOT) + "to" + remoteName
-                            + " <red>to upload to " + remoteName + "."));
-            return true;
+        if (active.isLocal()) {
+            if (!usesBackupSource()) {
+                String remoteName = route.remoteDialect().name().toLowerCase(Locale.ROOT);
+                reply(sender, MM.deserialize(
+                        "<red>Active storage is already local. Use <white>/openecomigrate "
+                                + active.name().toLowerCase(Locale.ROOT) + "to" + remoteName
+                                + " <red>to upload to " + remoteName + "."));
+                return true;
+            }
+            DatabaseDialect targetDialect = StorageMigrator.resolveLocalTargetDialect(
+                    plugin.getConfig(), route.localDialect());
+            if (targetDialect == active) {
+                reply(sender, migrationFailed(
+                        "Cannot overwrite the active local database while the server is running. "
+                                + "Stop the server or switch storage.type before importing into "
+                                + targetDialect.name().toLowerCase(Locale.ROOT) + "."));
+                return true;
+            }
         }
 
         JdbcAccountRepository source = openRemoteSource(route.remoteDialect());
@@ -322,7 +333,7 @@ public final class MigrateCommand implements TabExecutor {
         }
     }
 
-    private boolean runStorageMigration(CommandSender sender,
+    boolean runStorageMigration(CommandSender sender,
                                           JdbcAccountRepository source,
                                           JdbcAccountRepository target,
                                           DatabaseDialect targetDialect,
@@ -341,7 +352,11 @@ public final class MigrateCommand implements TabExecutor {
             return true;
         }
 
-        service.flushDirty();
+        if (!service.flushDirty()) {
+            reply(sender, migrationFailed(
+                    "Failed to flush dirty economy accounts before migration. Check the server console and resolve storage errors first."));
+            return true;
+        }
         StorageMigrationReport report = StorageMigrator.migrate(source, target, targetDialect, dryRun, overwrite);
         String mode = dryRun ? "<yellow>(dry-run)" : "<green>(completed)";
         reply(sender, MM.deserialize("<gold>Storage migration " + mode));

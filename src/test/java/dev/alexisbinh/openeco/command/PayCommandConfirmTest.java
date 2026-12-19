@@ -191,6 +191,35 @@ class PayCommandConfirmTest {
         assertTrue(!rendered.contains("<reason>"), "rendered message must not contain literal <reason>: " + rendered);
     }
 
+    @Test
+    void amountRoundingUpToConfirmThresholdStillRequiresConfirmation() {
+        lenient().when(command.getName()).thenReturn("pay");
+        when(service.getPayConfirmAbove()).thenReturn(new BigDecimal("100.00"));
+        when(service.getFractionalDigits("openeco")).thenReturn(2);
+
+        pay(args("Steve", "99.999"), true);
+
+        assertEquals(1, recorder.payConfirms.size());
+        verify(service, never()).pay(any(), any(), anyString(), any());
+    }
+
+    @Test
+    void invalidAmountIsRejectedBeforeColdLookup() {
+        lenient().when(command.getName()).thenReturn("pay");
+        lenient().when(service.isLazyAccountModeEnabled()).thenReturn(true);
+
+        pay(args("UnknownPlayer", "not-a-number"), false);
+
+        verify(service, never()).isAccountNameCached(anyString());
+        verify(service, never()).findByNameAsync(anyString());
+    }
+
+    @Test
+    void amountArgumentRejectsMinValueScaleCleanly() {
+        AmountArgument.AmountParse parsed = AmountArgument.parse("1E+2147483648", false);
+        assertEquals("invalid-amount", parsed.messageKey());
+    }
+
     private void pay(String[] args, boolean dialogsEnabled) {
         UiRouter router = new UiRouter(Logger.getLogger("pay-confirm-test"),
                 new UiSettings(dialogsEnabled, true), recorder);

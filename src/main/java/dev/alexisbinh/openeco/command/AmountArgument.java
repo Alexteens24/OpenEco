@@ -42,7 +42,7 @@ final class AmountArgument {
             return AmountParse.rejected("invalid-amount", "not a number");
         }
 
-        if (amount.precision() > AmountBounds.COLUMN_PRECISION || Math.abs(amount.scale()) > 18) {
+        if (amount.precision() > AmountBounds.COLUMN_PRECISION || amount.scale() > 18 || amount.scale() < -18) {
             return AmountParse.rejected("invalid-amount", "scale or precision out of range");
         }
 

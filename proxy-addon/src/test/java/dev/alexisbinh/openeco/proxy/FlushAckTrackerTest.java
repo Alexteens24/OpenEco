@@ -129,4 +129,40 @@ class FlushAckTrackerTest {
 
         assertEquals(FlushAckTracker.FlushOutcome.TIMED_OUT, pending.future().get(500, TimeUnit.MILLISECONDS));
     }
+
+    @Test
+    void manualSyncDoesNotSupersedePendingServerSwitch() throws Exception {
+        FlushAckTracker tracker = new FlushAckTracker(5_000);
+        UUID accountId = UUID.randomUUID();
+
+        var switchFlush = tracker.register(accountId, "survival");
+        var manualFlush = tracker.registerManual(accountId, "survival");
+
+        assertFalse(switchFlush.future().isDone(), "manual /ecosync must not supersede a server switch");
+        assertEquals(2, tracker.pendingCount());
+
+        tracker.acknowledge(accountId, manualFlush.token(), "survival");
+        assertEquals(FlushAckTracker.FlushOutcome.ACKNOWLEDGED, manualFlush.future().get(200, TimeUnit.MILLISECONDS));
+        assertFalse(switchFlush.future().isDone(), "manual ack must not resolve the switch wait");
+
+        tracker.acknowledge(accountId, switchFlush.token(), "survival");
+        assertEquals(FlushAckTracker.FlushOutcome.ACKNOWLEDGED, switchFlush.future().get(200, TimeUnit.MILLISECONDS));
+        assertEquals(0, tracker.pendingCount());
+    }
+
+    @Test
+    void ackFromWrongOriginServerIsIgnored() throws Exception {
+        FlushAckTracker tracker = new FlushAckTracker(5_000);
+        UUID accountId = UUID.randomUUID();
+
+        var pending = tracker.register(accountId, "survival");
+        tracker.acknowledge(accountId, pending.token(), "lobby");
+        tracker.acknowledge(accountId, "lobby");
+        tracker.reportFailure(accountId, pending.token(), "lobby");
+
+        assertFalse(pending.future().isDone(), "ack from a different backend must be ignored");
+
+        tracker.acknowledge(accountId, pending.token(), "survival");
+        assertEquals(FlushAckTracker.FlushOutcome.ACKNOWLEDGED, pending.future().get(200, TimeUnit.MILLISECONDS));
+    }
 }

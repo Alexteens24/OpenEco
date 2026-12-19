@@ -525,5 +525,9 @@ class OpenEcoApiImplTest {
         verify(service).getLeaderboardPage("coins", Integer.MAX_VALUE, 20);
         assertEquals(true, api.isPersistableAmount(new BigDecimal("100.00")));
         assertEquals(false, api.isPersistableAmount(new BigDecimal("1E+30")));
+        assertEquals(false, api.isPersistableAmount(new BigDecimal("1E+2147483648")));
+        assertEquals(true, api.isPersistableAmount(new BigDecimal("1E-1000000000")));
+        assertThrows(IllegalArgumentException.class,
+                () -> api.deposit(UUID.randomUUID(), new BigDecimal("1E+2147483648")));
     }
 }

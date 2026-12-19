@@ -55,15 +55,36 @@ jobs:
           :proxy-addon:build
           :migrator-addon:build
 
+      - name: Stage release jars
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          rm -rf build/release-jars
+          mkdir -p build/release-jars
+
+          for pattern in \
+            "build/libs/OpenEco-*.jar" \
+            "enhancements-addon/build/libs/OpenEcoEnhancements-*.jar" \
+            "proxy-addon/build/libs/proxy-addon-*.jar" \
+            "migrator-addon/build/libs/OpenEcoMigrator-*.jar"; do
+            matched=()
+            for file in $pattern; do
+              [[ "$file" == *-plain.jar ]] && continue
+              matched+=("$file")
+            done
+            if [ ${#matched[@]} -eq 0 ]; then
+              echo "Missing expected JAR matching $pattern" >&2
+              exit 1
+            fi
+            cp "${matched[@]}" build/release-jars/
+          done
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: OpenEco ${{ github.ref_name }}
           generate_release_notes: true
-          files: |
-            build/libs/OpenEco-*.jar
-            enhancements-addon/build/libs/OpenEcoEnhancements-*.jar
-            proxy-addon/build/libs/proxy-addon-*.jar
-            migrator-addon/build/libs/OpenEcoMigrator-*.jar
+          files: build/release-jars/*.jar
           fail_on_unmatched_files: true

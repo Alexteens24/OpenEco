@@ -60,15 +60,22 @@ public class FlushAckTracker {
 
     private static final class Entry {
         private final long token;
+        private final String originServer;
         private final CompletableFuture<FlushOutcome> future;
 
-        private Entry(long token, CompletableFuture<FlushOutcome> future) {
+        private Entry(long token, String originServer, CompletableFuture<FlushOutcome> future) {
             this.token = token;
+            this.originServer = originServer;
             this.future = future;
+        }
+
+        private boolean matchesOrigin(String sourceServer) {
+            return originServer == null || originServer.equals(sourceServer);
         }
     }
 
-    private final ConcurrentHashMap<UUID, Entry> pending = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Entry> pendingSwitches = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Entry> pendingManual = new ConcurrentHashMap<>();
     private final AtomicLong tokenCounter = new AtomicLong();
     /**
      * Guards the pending map against the register/complete race: remove-then-put is not atomic,
@@ -95,13 +102,33 @@ public class FlushAckTracker {
      * deny a switch that has already been replaced, showing the player a bogus error.
      */
     public PendingFlush register(UUID uuid) {
+        return register(pendingSwitches, uuid, null);
+    }
+
+    /**
+     * Registers a pending server-switch flush for {@code uuid} bound to {@code originServer}.
+     * Only acknowledgements from {@code originServer} can satisfy this wait.
+     */
+    public PendingFlush register(UUID uuid, String originServer) {
+        return register(pendingSwitches, uuid, originServer);
+    }
+
+    /**
+     * Registers a manual {@code /ecosync} flush in a separate lane so manual syncs never
+     * supersede an in-flight server switch and let it proceed without flush confirmation.
+     */
+    public PendingFlush registerManual(UUID uuid, String originServer) {
+        return register(pendingManual, uuid, originServer);
+    }
+
+    private PendingFlush register(ConcurrentHashMap<UUID, Entry> lane, UUID uuid, String originServer) {
         long token = tokenCounter.incrementAndGet();
         CompletableFuture<FlushOutcome> future = new CompletableFuture<>();
-        Entry entry = new Entry(token, future);
+        Entry entry = new Entry(token, originServer, future);
 
         Entry previous;
         synchronized (registrationLock) {
-            previous = pending.put(uuid, entry);
+            previous = lane.put(uuid, entry);
         }
         // Completed outside the lock: callbacks re-enter the tracker to remove themselves.
         if (previous != null) {
@@ -111,7 +138,7 @@ public class FlushAckTracker {
         future.completeOnTimeout(FlushOutcome.TIMED_OUT, timeoutMs, TimeUnit.MILLISECONDS)
                 .whenComplete((outcome, error) -> {
                     synchronized (registrationLock) {
-                        pending.remove(uuid, entry);
+                        lane.remove(uuid, entry);
                     }
                 });
         return new PendingFlush(token, future);
@@ -119,17 +146,32 @@ public class FlushAckTracker {
 
     /** Called for a {@code flushed <uuid>} ack without a token (older backend). */
     public void acknowledge(UUID uuid) {
-        complete(uuid, null, FlushOutcome.ACKNOWLEDGED);
+        complete(uuid, null, null, FlushOutcome.ACKNOWLEDGED);
+    }
+
+    /** Called for a {@code flushed <uuid>} ack without a token from {@code originServer}. */
+    public void acknowledge(UUID uuid, String originServer) {
+        complete(uuid, null, originServer, FlushOutcome.ACKNOWLEDGED);
     }
 
     /** Called for a {@code flushed <uuid> <token>} ack. */
     public void acknowledge(UUID uuid, long token) {
-        complete(uuid, token, FlushOutcome.ACKNOWLEDGED);
+        complete(uuid, token, null, FlushOutcome.ACKNOWLEDGED);
+    }
+
+    /** Called for a {@code flushed <uuid> <token>} ack from {@code originServer}. */
+    public void acknowledge(UUID uuid, long token, String originServer) {
+        complete(uuid, token, originServer, FlushOutcome.ACKNOWLEDGED);
     }
 
     /** Called for a {@code flushfailed <uuid>} report without a token (older backend). */
     public void reportFailure(UUID uuid) {
-        complete(uuid, null, FlushOutcome.FLUSH_FAILED);
+        complete(uuid, null, null, FlushOutcome.FLUSH_FAILED);
+    }
+
+    /** Called for a {@code flushfailed <uuid>} report without a token from {@code originServer}. */
+    public void reportFailure(UUID uuid, String originServer) {
+        complete(uuid, null, originServer, FlushOutcome.FLUSH_FAILED);
     }
 
     /**
@@ -137,23 +179,43 @@ public class FlushAckTracker {
      * denied so the destination never loads a balance that was never persisted.
      */
     public void reportFailure(UUID uuid, long token) {
-        complete(uuid, token, FlushOutcome.FLUSH_FAILED);
+        complete(uuid, token, null, FlushOutcome.FLUSH_FAILED);
     }
 
-    private void complete(UUID uuid, Long token, FlushOutcome outcome) {
-        Entry entry;
+    /** Called when {@code originServer} reports {@code flushfailed <uuid> <token>}. */
+    public void reportFailure(UUID uuid, long token, String originServer) {
+        complete(uuid, token, originServer, FlushOutcome.FLUSH_FAILED);
+    }
+
+    private void complete(UUID uuid, Long token, String originServer, FlushOutcome outcome) {
+        Entry entry = null;
         synchronized (registrationLock) {
-            entry = pending.get(uuid);
-            if (entry == null || (token != null && entry.token != token)) {
-                return; // stale ack for a superseded or already-resolved flush
+            Entry switchEntry = pendingSwitches.get(uuid);
+            if (matches(switchEntry, token, originServer)) {
+                pendingSwitches.remove(uuid, switchEntry);
+                entry = switchEntry;
+            } else {
+                Entry manualEntry = pendingManual.get(uuid);
+                if (matches(manualEntry, token, originServer)) {
+                    pendingManual.remove(uuid, manualEntry);
+                    entry = manualEntry;
+                }
             }
-            pending.remove(uuid, entry);
         }
-        entry.future.complete(outcome);
+        if (entry != null) {
+            entry.future.complete(outcome);
+        }
+    }
+
+    private static boolean matches(Entry entry, Long token, String originServer) {
+        if (entry == null || !entry.matchesOrigin(originServer)) {
+            return false;
+        }
+        return token == null || entry.token == token;
     }
 
     /** Number of in-flight flush acks currently being tracked. */
     public int pendingCount() {
-        return pending.size();
+        return pendingSwitches.size() + pendingManual.size();
     }
 }
