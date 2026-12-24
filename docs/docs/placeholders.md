@@ -2,7 +2,7 @@
 
 Install [PlaceholderAPI](https://placeholderapi.com/) if you want placeholders. OpenEco registers its own expansion automatically when PAPI is present.
 
-All placeholders without a currency suffix target the **default currency** (`currencies.default`).
+All placeholders without a currency suffix target the **default currency** (`currencies.default`). Raw balance placeholders (`_balance`) return plain numbers rounded to the currency's `decimal-digits`.
 
 ## Player placeholders
 

@@ -13,7 +13,7 @@ After editing `config.yml`, run `/eco reload` to apply messages and most runtime
 <ConfigGroup name="currencies">
 
 <ConfigProperty name="default" value="openeco" type="string">
-Default currency for commands, Vault v1, PlaceholderAPI placeholders without a suffix, and API methods that do not take an explicit `currencyId`.
+Default currency for commands, Vault v1, PlaceholderAPI placeholders without a suffix, and API methods that do not take an explicit `currencyId`. To rename an existing currency ID once balances exist, see [Renaming a currency ID](/docs/migration#renaming-a-currency-id).
 </ConfigProperty>
 
 <ConfigGroup name="definitions">

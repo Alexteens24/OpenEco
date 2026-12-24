@@ -69,6 +69,7 @@ class OpenEcoPlaceholderExpansionTest {
         LeaderboardEntry entry = new LeaderboardEntry(accountId, "Alice", new BigDecimal("5.00"));
 
         when(service.hasCurrency("gems")).thenReturn(true);
+        when(service.getFractionalDigits("gems")).thenReturn(2);
         when(service.getLeaderboardEntry(1, "gems")).thenReturn(entry);
         when(service.format(new BigDecimal("5.00"), "gems")).thenReturn("5 Gems");
 
@@ -95,5 +96,21 @@ class OpenEcoPlaceholderExpansionTest {
         verify(service, times(1)).getLeaderboardEntry(1, "gems");
         verify(player, never()).getUniqueId();
         verify(other, never()).getUniqueId();
+    }
+
+    @Test
+    void rawBalancePlaceholdersScaleToCurrencyFractionalDigits() {
+        when(player.getUniqueId()).thenReturn(accountId);
+        when(service.hasCurrency("gems")).thenReturn(true);
+        when(service.getFractionalDigits()).thenReturn(2);
+        when(service.getFractionalDigits("gems")).thenReturn(0);
+        when(service.getBalance(accountId)).thenReturn(new BigDecimal("150.00000000"));
+        when(service.getBalance(accountId, "gems")).thenReturn(new BigDecimal("42.00000000"));
+        when(service.getLeaderboardEntry(1, "gems"))
+                .thenReturn(new LeaderboardEntry(accountId, "Alice", new BigDecimal("99.12600000")));
+
+        assertEquals("150.00", expansion.onRequest(player, "balance"));
+        assertEquals("42", expansion.onRequest(player, "balance_gems"));
+        assertEquals("99", expansion.onRequest(null, "top_1_balance_gems"));
     }
 }

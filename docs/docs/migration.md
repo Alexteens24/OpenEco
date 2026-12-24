@@ -107,6 +107,34 @@ storage:
     source-file: ""
 ```
 
+## Renaming a currency ID
+
+There is no built-in command to rename a currency ID (`/eco rename` only renames player accounts). To migrate existing balances to a new ID safely:
+
+1. **Stop all servers** using the database (so cached accounts and autosave cannot overwrite your changes) and take a backup.
+2. Check for accounts that already have rows for both IDs in `account_balances` (primary key `(account_id, currency_id)`):
+   ```sql
+   SELECT account_id
+   FROM account_balances
+   WHERE currency_id IN ('old_id', 'new_id')
+   GROUP BY account_id
+   HAVING COUNT(*) > 1;
+   ```
+   If any rows are returned, merge or remove the duplicate rows first (for example, unwanted zero-balance rows created for the old ID).
+3. Update `account_balances` and `transactions` (run inside a transaction where supported):
+   ```sql
+   UPDATE account_balances SET currency_id = 'new_id' WHERE currency_id = 'old_id';
+   -- v1.8.0-snapshot and later (skip on 1.7.0, where this column does not exist):
+   UPDATE account_balances SET normalized_currency_id = LOWER(TRIM(currency_id)) WHERE currency_id = 'new_id';
+
+   UPDATE transactions SET currency_id = 'new_id' WHERE currency_id = 'old_id';
+   ```
+4. Update `currencies.default` and the key under `currencies.definitions` in `config.yml` (plus any placeholders or `OpenEcoMigrator` `target-currency` referencing the old ID), then start the server(s).
+
+::: tip Removing an unused currency
+Deleting a currency from `currencies.definitions` stops OpenEco from creating it for new accounts, but existing rows in `account_balances` stay in the database until deleted manually while the server is stopped.
+:::
+
 ## Typical server cutover
 
 1. Import economy data with `/openecomigrate <plugin>`.

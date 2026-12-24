@@ -60,7 +60,7 @@ final class ConfigMigrator {
         dropSectionIfEmpty(currentConfig, "accounts");
 
         if (templateVersion <= 0 || currentVersion < templateVersion) {
-            addMissingDefaults(defaultConfig, currentConfig, "", currentVersion > 0);
+            addMissingDefaults(defaultConfig, currentConfig, "");
             if (templateVersion > 0) {
                 currentConfig.set(CONFIG_VERSION_KEY, templateVersion);
             }
@@ -80,7 +80,7 @@ final class ConfigMigrator {
     }
 
     private static void addMissingDefaults(ConfigurationSection template, ConfigurationSection target,
-                                           String parentPath, boolean skipNonEmptyCurrencyDefinitions) {
+                                           String parentPath) {
         for (String key : template.getKeys(false)) {
             String path = parentPath.isEmpty() ? key : parentPath + "." + key;
             ConfigurationSection templateChild = template.getConfigurationSection(key);
@@ -94,19 +94,18 @@ final class ConfigMigrator {
             }
 
             ConfigurationSection targetChild = target.getConfigurationSection(key);
-            if (skipNonEmptyCurrencyDefinitions
-                    && CURRENCIES_DEFINITIONS_PATH.equals(path)
+            if (CURRENCIES_DEFINITIONS_PATH.equals(path)
                     && targetChild != null
                     && !targetChild.getKeys(false).isEmpty()) {
                 continue;
             }
             if (targetChild == null) {
                 targetChild = target.createSection(key);
-                addMissingDefaults(templateChild, targetChild, path, skipNonEmptyCurrencyDefinitions);
+                addMissingDefaults(templateChild, targetChild, path);
                 continue;
             }
 
-            addMissingDefaults(templateChild, targetChild, path, skipNonEmptyCurrencyDefinitions);
+            addMissingDefaults(templateChild, targetChild, path);
         }
     }
 

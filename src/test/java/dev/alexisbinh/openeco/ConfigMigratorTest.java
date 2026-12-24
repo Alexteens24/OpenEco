@@ -163,7 +163,6 @@ class ConfigMigratorTest {
         YamlConfiguration defaults = loadBundledDefaultConfig();
         YamlConfiguration migrated = ConfigMigrator.rewrite(current, defaults);
         String yaml = migrated.saveToString();
-        int openecoIndex = yaml.indexOf("openeco:");
         int gemsIndex = yaml.indexOf("gems:");
         int storageIndex = yaml.indexOf("storage:");
 
@@ -171,20 +170,12 @@ class ConfigMigratorTest {
         assertEquals("Gem", migrated.getString("currencies.definitions.gems.name-singular"));
         assertEquals("Gems", migrated.getString("currencies.definitions.gems.name-plural"));
         assertFalse(migrated.contains("accounts.load-strategy"));
-        assertTrue(openecoIndex >= 0, yaml);
+        assertFalse(migrated.contains("currencies.definitions.openeco"),
+            () -> "Non-empty custom currencies must not resurrect default openeco definition\n" + yaml);
         assertTrue(gemsIndex >= 0, yaml);
         assertTrue(storageIndex >= 0, yaml);
-        // The rewrite works in place, so the operator's own layout wins: gems was written first
-        // and stays first, and the bundled openeco definition is appended inside that section
-        // rather than reordering a file the operator has been maintaining by hand.
-        assertTrue(gemsIndex < openecoIndex,
-            () -> "gems=" + gemsIndex + " openeco=" + openecoIndex + "\n" + yaml);
         assertTrue(gemsIndex < storageIndex,
             () -> "gems=" + gemsIndex + " storage=" + storageIndex + "\n" + yaml);
-        // An upgrade must bring over the whole bundled definition, not just its name.
-        assertTrue(migrated.contains("currencies.definitions.openeco.decimal-digits"), yaml);
-        assertTrue(migrated.contains("currencies.definitions.openeco.starting-balance"), yaml);
-        assertTrue(migrated.contains("currencies.definitions.openeco.max-balance"), yaml);
         assertTrue(migrated.getBoolean("custom.feature.enabled"));
         assertTrue(yaml.contains("custom:"), yaml);
     }

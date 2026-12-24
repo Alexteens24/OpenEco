@@ -24,6 +24,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -73,7 +74,7 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
         // ── Player-specific placeholders ─────────────────────────────────────
         if (params.equals("balance")) {
             if (player == null) return "";
-            return service.getBalance(player.getUniqueId()).toPlainString();
+            return formatRaw(service.getBalance(player.getUniqueId()));
         }
         if (params.equals("balance_formatted")) {
             if (player == null) return "";
@@ -89,7 +90,7 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
             if (player == null) return "";
             String currencyId = params.substring("balance_".length());
             if (!service.hasCurrency(currencyId)) return "";
-            return service.getBalance(player.getUniqueId(), currencyId).toPlainString();
+            return formatRaw(service.getBalance(player.getUniqueId(), currencyId), currencyId);
         }
         if (params.equals("rank")) {
             if (player == null) return "";
@@ -150,7 +151,7 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
             }
             return switch (parsed.field()) {
                 case "name" -> entry.name();
-                case "balance" -> entry.balance().toPlainString();
+                case "balance" -> formatRaw(entry.balance(), parsed.currencyId());
                 case "balance_formatted" -> service.format(entry.balance(), parsed.currencyId());
                 default -> "";
             };
@@ -196,6 +197,14 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
             };
         }
         return null;
+    }
+
+    private String formatRaw(BigDecimal amount) {
+        return amount.setScale(service.getFractionalDigits(), RoundingMode.HALF_UP).toPlainString();
+    }
+
+    private String formatRaw(BigDecimal amount, String currencyId) {
+        return amount.setScale(service.getFractionalDigits(currencyId), RoundingMode.HALF_UP).toPlainString();
     }
 
     private @Nullable ParsedTopField parseTopField(String descriptor) {
