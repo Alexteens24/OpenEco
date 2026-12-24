@@ -62,6 +62,17 @@ record CurrencyDefinition(
                 .replace("<currency>", id);
     }
 
+    String formatShort(BigDecimal amount, @Nullable NumberSuffixes suffixes) {
+        String compact = suffixes != null ? suffixes.formatCompact(amount, decimalSeparator) : null;
+        if (compact == null) {
+            return format(amount);
+        }
+        return formatPattern
+                .replace("<amount>", compact)
+                .replace("<name>", pluralName)
+                .replace("<currency>", id);
+    }
+
     private String formatNumber(BigDecimal amount) {
         String plain = amount.toPlainString();
         int decimalIndex = plain.indexOf('.');

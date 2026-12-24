@@ -530,4 +530,17 @@ class OpenEcoApiImplTest {
         assertThrows(IllegalArgumentException.class,
                 () -> api.deposit(UUID.randomUUID(), new BigDecimal("1E+2147483648")));
     }
+
+    @Test
+    void supplyAndTreasuryMethodsCanonicalizeCurrencyAndRejectUnknown() {
+        when(service.getCanonicalCurrencyId(" GEMS ")).thenReturn("gems");
+        when(service.getTotalSupply("gems")).thenReturn(new BigDecimal("1234.50"));
+        when(service.getTreasuryBalance("gems")).thenReturn(new BigDecimal("50.00"));
+        when(service.getCanonicalCurrencyId("nope")).thenReturn(null);
+
+        assertEquals(0, new BigDecimal("1234.50").compareTo(api.getTotalSupply(" GEMS ")));
+        assertEquals(0, new BigDecimal("50.00").compareTo(api.getTreasuryBalance(" GEMS ")));
+        assertThrows(IllegalArgumentException.class, () -> api.getTotalSupply("nope"));
+        assertThrows(IllegalArgumentException.class, () -> api.getTreasuryBalance("nope"));
+    }
 }

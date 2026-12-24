@@ -361,6 +361,16 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
     }
 
     @Override
+    public BigDecimal getTotalSupply(String currencyId) {
+        return service.getTotalSupply(requireKnownCurrency(currencyId));
+    }
+
+    @Override
+    public BigDecimal getTreasuryBalance(String currencyId) {
+        return service.getTreasuryBalance(requireKnownCurrency(currencyId));
+    }
+
+    @Override
     public Map<UUID, String> getUUIDNameMap() {
         return service.getUUIDNameMap();
     }

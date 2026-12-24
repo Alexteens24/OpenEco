@@ -17,6 +17,8 @@
 package dev.alexisbinh.openeco.command;
 
 import dev.alexisbinh.openeco.service.AmountBounds;
+import dev.alexisbinh.openeco.service.NumberSuffixes;
+import org.jetbrains.annotations.Nullable;
 
 import java.math.BigDecimal;
 
@@ -31,15 +33,43 @@ final class AmountArgument {
     }
 
     /**
-     * @param raw      the raw command argument
+     * @param raw       the raw command argument
      * @param allowZero whether zero is acceptable ({@code /eco set} allows it, {@code /pay} does not)
      */
     static AmountParse parse(String raw, boolean allowZero) {
+        return parse(raw, allowZero, NumberSuffixes.DEFAULT);
+    }
+
+    /**
+     * @param raw       the raw command argument
+     * @param allowZero whether zero is acceptable ({@code /eco set} allows it, {@code /pay} does not)
+     * @param suffixes  configured trailing multipliers (for example {@code k -> 1000}); {@code null} disables suffixes
+     */
+    static AmountParse parse(String raw, boolean allowZero, @Nullable NumberSuffixes suffixes) {
+        String trimmed = raw.trim();
+        NumberSuffixes.Match match = suffixes != null ? suffixes.matchTrailing(trimmed) : null;
         BigDecimal amount;
-        try {
-            amount = new BigDecimal(raw.trim());
-        } catch (NumberFormatException error) {
-            return AmountParse.rejected("invalid-amount", "not a number");
+        if (match != null) {
+            String numberPart = match.numberPart();
+            if (numberPart.indexOf('e') >= 0 || numberPart.indexOf('E') >= 0) {
+                return AmountParse.rejected("invalid-amount", "not a number");
+            }
+            BigDecimal base;
+            try {
+                base = new BigDecimal(numberPart);
+            } catch (NumberFormatException error) {
+                return AmountParse.rejected("invalid-amount", "not a number");
+            }
+            if (base.precision() > AmountBounds.COLUMN_PRECISION || base.scale() > 18 || base.scale() < -18) {
+                return AmountParse.rejected("invalid-amount", "scale or precision out of range");
+            }
+            amount = base.multiply(match.multiplier());
+        } else {
+            try {
+                amount = new BigDecimal(trimmed);
+            } catch (NumberFormatException error) {
+                return AmountParse.rejected("invalid-amount", "not a number");
+            }
         }
 
         if (amount.precision() > AmountBounds.COLUMN_PRECISION || amount.scale() > 18 || amount.scale() < -18) {

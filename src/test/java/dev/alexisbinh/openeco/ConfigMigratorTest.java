@@ -246,15 +246,31 @@ class ConfigMigratorTest {
         current.set("currencies.definitions.openeco", null);
 
         YamlConfiguration upgradedTemplate = loadBundledDefaultConfig();
-        upgradedTemplate.set("config-version", 2);
+        int nextVersion = current.getInt("config-version") + 1;
+        upgradedTemplate.set("config-version", nextVersion);
         upgradedTemplate.set("experimental.new-setting", true);
 
         YamlConfiguration upgraded = ConfigMigrator.rewrite(current, upgradedTemplate);
 
-        assertEquals(2, upgraded.getInt("config-version"));
+        assertEquals(nextVersion, upgraded.getInt("config-version"));
         assertTrue(upgraded.getBoolean("experimental.new-setting"));
         assertFalse(upgraded.contains("currencies.definitions.openeco"),
                 "Upgrading schema version must not resurrect previously deleted starter currency");
+    }
+
+    @Test
+    void upgradingFromConfigVersion1AddsNumberFormatAndShortFormatDefaults() {
+        YamlConfiguration v1 = loadBundledDefaultConfig();
+        v1.set("config-version", 1);
+        v1.set("number-format", null);
+        v1.set("baltop.short-format", null);
+
+        YamlConfiguration upgraded = ConfigMigrator.rewrite(v1, loadBundledDefaultConfig());
+
+        assertEquals(2, upgraded.getInt("config-version"));
+        assertEquals(1000, upgraded.getInt("number-format.suffixes.k"));
+        assertEquals(1, upgraded.getInt("number-format.short-decimal-digits"));
+        assertFalse(upgraded.getBoolean("baltop.short-format"));
     }
 
     private static YamlConfiguration loadBundledDefaultConfig() {

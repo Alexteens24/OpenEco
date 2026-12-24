@@ -13,7 +13,7 @@ View the richest players. Supports pagination and an optional currency filter. R
 </CommandRow>
 
 <CommandRow commands="/pay <player> <amount> [currency]" permission="openeco.command.pay">
-Send money to another player. Respects pay cooldown, transfer tax (burned or routed to the treasury account), confirmation threshold, and minimum transaction limits from the config. Payments at or above `pay.confirm-above` show a clickable confirm button first; running the same command again within `pay.confirm-timeout-seconds` confirms as well.
+Send money to another player. Amounts accept configured suffixes from `number-format.suffixes` (e.g. `1.5k`, `2m`). Respects pay cooldown, transfer tax (burned or routed to the treasury account), confirmation threshold, and minimum transaction limits from the config. Payments at or above `pay.confirm-above` show a clickable confirm button first; running the same command again within `pay.confirm-timeout-seconds` confirms as well.
 </CommandRow>
 
 <CommandRow commands="/history [self|player] [page] [currency]" aliases="txhistory, ecohistory" permission="openeco.command.history">
@@ -58,6 +58,14 @@ Unfreeze a previously frozen account.
 
 <CommandRow commands="/eco rename <player> <newname>" permission="openeco.command.eco.rename">
 Rename an account's display name. Names must be unique (case-insensitive) and 16 characters or fewer.
+</CommandRow>
+
+<CommandRow commands="/eco info <player>" permission="openeco.command.eco.info">
+Show detailed account information: UUID, system flag, frozen state, last seen timestamp, total transactions, and balances across all configured currencies.
+</CommandRow>
+
+<CommandRow commands="/eco supply [currency]" permission="openeco.command.eco.supply">
+Show the circulating supply held by non-system player accounts (and the treasury balance separately when treasury routing is enabled).
 </CommandRow>
 
 <CommandRow commands="/eco reload" permission="openeco.command.eco.reload">

@@ -20,6 +20,7 @@ import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.service.LeaderboardExclusions;
 import dev.alexisbinh.openeco.service.LeaderboardView;
 
+import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.util.Collection;
 import java.util.List;
@@ -73,6 +74,16 @@ public interface AccountRepository extends TransactionRepository {
             if (!record.isSystemAccount()) count++;
         }
         return count;
+    }
+
+    default BigDecimal sumBalances(String currencyId, boolean includeSystemAccounts) throws SQLException {
+        BigDecimal total = BigDecimal.ZERO;
+        for (AccountRecord record : loadAll()) {
+            if (includeSystemAccounts || !record.isSystemAccount()) {
+                total = total.add(record.getBalance(currencyId));
+            }
+        }
+        return total;
     }
 
     /** @return the stored {@code last_seen} timestamp in millis, or {@code 0} when unknown */

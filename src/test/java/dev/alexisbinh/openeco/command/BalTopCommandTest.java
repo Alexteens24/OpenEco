@@ -62,4 +62,19 @@ class BalTopCommandTest {
         verify(service).getLeaderboardPage("openeco", 980, 10);
         verify(service).getLeaderboardPage("openeco", 20, 10);
     }
+
+    @Test
+    void shortFormatUsesCompactFormatterWhenEnabled() {
+        java.math.BigDecimal balance = new java.math.BigDecimal("1500.00");
+        dev.alexisbinh.openeco.service.LeaderboardEntry entry =
+                new dev.alexisbinh.openeco.service.LeaderboardEntry(java.util.UUID.randomUUID(), "Alice", balance);
+        when(service.getLeaderboardPage("openeco", 0, 10))
+                .thenReturn(new LeaderboardView(1, List.of(entry)));
+        when(service.isBalTopShortFormatEnabled()).thenReturn(true);
+        when(service.formatShort(balance, "openeco")).thenReturn("1.5k Dollars");
+
+        balTop.onCommand(sender, command, "baltop", new String[0]);
+
+        verify(service).formatShort(balance, "openeco");
+    }
 }

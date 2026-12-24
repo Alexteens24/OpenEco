@@ -772,6 +772,25 @@ public class JdbcAccountRepository implements AccountRepository {
         return index;
     }
 
+    @Override
+    public BigDecimal sumBalances(String currencyId, boolean includeSystemAccounts) throws SQLException {
+        String normalizedCurrency = normalizeCurrencyLookupKey(currencyId == null ? "" : currencyId);
+        String sql = "SELECT COALESCE(SUM(COALESCE(b.balance,0)),0) FROM accounts a "
+                + NORMALIZED_CURRENCY_BALANCES_JOIN
+                + (includeSystemAccounts ? "" : "WHERE a.is_system=FALSE");
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, normalizedCurrency);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return BigDecimal.ZERO;
+                }
+                BigDecimal sum = rs.getBigDecimal(1);
+                return sum != null ? sum : BigDecimal.ZERO;
+            }
+        }
+    }
+
     private static int countAccounts(Connection conn, LeaderboardExclusions exclusions) throws SQLException {
         String sql = "SELECT COUNT(*) FROM accounts a WHERE a.is_system=FALSE"
                 + exclusionClause(exclusions);

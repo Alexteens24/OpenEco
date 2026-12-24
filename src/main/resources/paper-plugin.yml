@@ -64,6 +64,8 @@ permissions:
       openeco.command.eco.freeze: true
       openeco.command.eco.unfreeze: true
       openeco.command.eco.rename: true
+      openeco.command.eco.info: true
+      openeco.command.eco.supply: true
       openeco.command.eco.reload: true
       openeco.migrator.admin: true
       openeco.command.balance.others: true
@@ -114,6 +116,12 @@ permissions:
     default: op
   openeco.command.eco.rename:
     description: Rename a player's economy account display name
+    default: op
+  openeco.command.eco.info:
+    description: View detailed information about an economy account
+    default: op
+  openeco.command.eco.supply:
+    description: View circulating supply and treasury balances
     default: op
   openeco.command.history:
     description: View own transaction history

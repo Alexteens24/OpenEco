@@ -60,6 +60,14 @@ Use `/eco unfreeze`.
 Use `/eco rename`.
 </PermRow>
 
+<PermRow permission="openeco.command.eco.info" defaultVal="op">
+Use `/eco info`.
+</PermRow>
+
+<PermRow permission="openeco.command.eco.supply" defaultVal="op">
+Use `/eco supply`.
+</PermRow>
+
 <PermRow permission="openeco.command.eco.reload" defaultVal="op">
 Use `/eco reload`.
 </PermRow>

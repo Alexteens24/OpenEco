@@ -202,10 +202,13 @@ public class BalTopCommand implements TabExecutor {
     }
 
     private Component formatEntry(LeaderboardEntry entry, int rank, String currencyId) {
+        String formatted = service.isBalTopShortFormatEnabled()
+                ? service.formatShort(entry.balance(), currencyId)
+                : service.format(entry.balance(), currencyId);
         return messages.get("baltop-entry",
                 Placeholder.unparsed("rank", String.valueOf(rank)),
                 Placeholder.unparsed("player", entry.name()),
-                Placeholder.unparsed("balance", service.format(entry.balance(), currencyId)));
+                Placeholder.unparsed("balance", formatted));
     }
 
     private void dispatchReply(CommandSender sender, Runnable reply) {

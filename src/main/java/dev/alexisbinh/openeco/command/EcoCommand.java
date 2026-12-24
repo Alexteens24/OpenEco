@@ -27,13 +27,25 @@ import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 
 import java.math.BigDecimal;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 public class EcoCommand implements TabExecutor {
 
-    private static final List<String> SUBCOMMANDS = Arrays.asList("give", "take", "set", "reset", "delete", "freeze", "unfreeze", "rename", "reload");
+    private static final DateTimeFormatter LAST_SEEN_FORMAT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
+
+    private static final List<String> SUBCOMMANDS = Arrays.asList(
+            "give", "take", "set", "reset", "delete", "freeze", "unfreeze", "rename", "info", "supply", "reload");
 
     private final AccountService service;
     private final OpenEcoPlugin plugin;
@@ -50,12 +62,12 @@ public class EcoCommand implements TabExecutor {
                              @NotNull String label, @NotNull String[] args) {
         if (args.length == 0) {
             messages.sendOrDefault(sender, "eco-usage",
-                    "<red>Usage: /<command> <give|take|set|reset|delete|freeze|unfreeze|rename|reload> <player> [amount] [currency]",
+                    "<red>Usage: /<command> <give|take|set|reset|delete|freeze|unfreeze|rename|info|supply|reload> <player> [amount] [currency]",
                     Placeholder.unparsed("command", command.getName()));
             return true;
         }
 
-        String sub = args[0].toLowerCase();
+        String sub = args[0].toLowerCase(Locale.ROOT);
 
         if (sub.equals("reload")) {
             if (!sender.hasPermission("openeco.command.eco.reload")) {
@@ -70,11 +82,19 @@ public class EcoCommand implements TabExecutor {
             return true;
         }
 
+        if (sub.equals("supply")) {
+            return handleSupply(sender, command, args);
+        }
+
         if (args.length >= 2 && SUBCOMMANDS.contains(sub)
                 && sender.hasPermission("openeco.command.eco." + sub)
                 && CommandAccountResolver.deferColdLookup(plugin, service, messages, sender, args[1],
                     () -> onCommand(sender, command, label, args.clone()))) {
             return true;
+        }
+
+        if (sub.equals("info")) {
+            return handleInfo(sender, command, args);
         }
 
         // delete only needs <player>
@@ -257,7 +277,7 @@ public class EcoCommand implements TabExecutor {
         };
         if (perm == null) {
             messages.sendOrDefault(sender, "eco-unknown-subcommand",
-                    "<red>Unknown subcommand. Use: give, take, set, reset, delete, freeze, unfreeze, rename, reload.");
+                    "<red>Unknown subcommand. Use: give, take, set, reset, delete, freeze, unfreeze, rename, info, supply, reload.");
             return true;
         }
         if (!sender.hasPermission(perm)) {
@@ -273,7 +293,7 @@ public class EcoCommand implements TabExecutor {
         }
         AccountRecord target = optTarget.get();
 
-        AmountArgument.AmountParse parsed = AmountArgument.parse(args[2], sub.equals("set"));
+        AmountArgument.AmountParse parsed = AmountArgument.parse(args[2], sub.equals("set"), service.getNumberSuffixes());
         if (!parsed.accepted()) {
             messages.send(sender, parsed.messageKey(), Placeholder.unparsed("reason", parsed.reason()));
             return true;
@@ -375,42 +395,184 @@ public class EcoCommand implements TabExecutor {
     public List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command,
                                       @NotNull String alias, @NotNull String[] args) {
         if (args.length == 1) {
-            String prefix = args[0].toLowerCase();
+            String prefix = args[0].toLowerCase(Locale.ROOT);
             return SUBCOMMANDS.stream()
                     .filter(s -> s.startsWith(prefix) && hasSubcommandPermission(sender, s))
                     .toList();
         }
         if (args.length == 2) {
-            String sub = args[0].toLowerCase();
+            String sub = args[0].toLowerCase(Locale.ROOT);
+            if (sub.equals("supply") && hasSubcommandPermission(sender, "supply")) {
+                String prefix = args[1].toLowerCase(Locale.ROOT);
+                return service.getCurrencyIds().stream()
+                        .filter(id -> id.toLowerCase(Locale.ROOT).startsWith(prefix))
+                        .sorted()
+                        .toList();
+            }
             if ((sub.equals("give") || sub.equals("take") || sub.equals("set") || sub.equals("reset")
-                    || sub.equals("delete") || sub.equals("freeze") || sub.equals("unfreeze") || sub.equals("rename"))
+                    || sub.equals("delete") || sub.equals("freeze") || sub.equals("unfreeze")
+                    || sub.equals("rename") || sub.equals("info"))
                     && hasSubcommandPermission(sender, sub)) {
-                String prefix = args[1].toLowerCase();
+                String prefix = args[1].toLowerCase(Locale.ROOT);
                 return service.getAccountNames().stream()
-                        .filter(n -> n.toLowerCase().startsWith(prefix))
+                        .filter(n -> n.toLowerCase(Locale.ROOT).startsWith(prefix))
                         .sorted()
                         .toList();
             }
         }
         if (args.length == 3 && args[0].equalsIgnoreCase("reset") && hasSubcommandPermission(sender, "reset")) {
-            String prefix = args[2].toLowerCase();
+            String prefix = args[2].toLowerCase(Locale.ROOT);
             return service.getCurrencyIds().stream()
-                    .filter(id -> id.toLowerCase().startsWith(prefix))
+                    .filter(id -> id.toLowerCase(Locale.ROOT).startsWith(prefix))
                     .sorted()
                     .toList();
         }
         if (args.length == 4) {
-            String sub = args[0].toLowerCase();
+            String sub = args[0].toLowerCase(Locale.ROOT);
             if ((sub.equals("give") || sub.equals("take") || sub.equals("set"))
                     && hasSubcommandPermission(sender, sub)) {
-                String prefix = args[3].toLowerCase();
+                String prefix = args[3].toLowerCase(Locale.ROOT);
                 return service.getCurrencyIds().stream()
-                        .filter(id -> id.toLowerCase().startsWith(prefix))
+                        .filter(id -> id.toLowerCase(Locale.ROOT).startsWith(prefix))
                         .sorted()
                         .toList();
             }
         }
         return Collections.emptyList();
+    }
+
+    private boolean handleSupply(CommandSender sender, Command command, String[] args) {
+        if (!sender.hasPermission("openeco.command.eco.supply")) {
+            messages.send(sender, "no-permission");
+            return true;
+        }
+        if (args.length > 2) {
+            messages.sendOrDefault(sender, "eco-supply-usage",
+                    "<red>Usage: /<command> supply [currency]",
+                    Placeholder.unparsed("command", command.getName()));
+            return true;
+        }
+        String currencyId = args.length == 2 ? args[1] : service.getCurrencyId();
+        if (!service.hasCurrency(currencyId)) {
+            messages.send(sender, "unknown-currency");
+            return true;
+        }
+        String resolvedCurrency = service.getCanonicalCurrencyId(currencyId);
+        String finalCurrency = resolvedCurrency != null ? resolvedCurrency : currencyId;
+        Runnable loadAndReply = () -> {
+            try {
+                BigDecimal totalSupply = service.getTotalSupply(finalCurrency);
+                boolean treasuryEnabled = service.isTreasuryTaxRoutingEnabled();
+                BigDecimal treasuryBalance = treasuryEnabled ? service.getTreasuryBalance(finalCurrency) : null;
+                dispatchReply(sender, () -> {
+                    messages.sendOrDefault(sender, "eco-supply-header",
+                            "<gold><bold>--- Economy Supply (<currency>) ---</bold></gold>",
+                            Placeholder.unparsed("currency", finalCurrency));
+                    messages.sendOrDefault(sender, "eco-supply-total",
+                            "<gray>Players total: <yellow><balance> <dark_gray>(<short>)",
+                            Placeholder.unparsed("balance", service.format(totalSupply, finalCurrency)),
+                            Placeholder.unparsed("short", service.formatShort(totalSupply, finalCurrency)));
+                    if (treasuryEnabled && treasuryBalance != null) {
+                        messages.sendOrDefault(sender, "eco-supply-treasury",
+                                "<gray>Treasury (<name>): <yellow><balance> <dark_gray>(<short>)",
+                                Placeholder.unparsed("name", service.getTreasuryAccountName()),
+                                Placeholder.unparsed("balance", service.format(treasuryBalance, finalCurrency)),
+                                Placeholder.unparsed("short", service.formatShort(treasuryBalance, finalCurrency)));
+                    }
+                });
+            } catch (RuntimeException e) {
+                plugin.getLogger().warning("Failed to load economy supply: " + e.getMessage());
+                dispatchReply(sender, () -> messages.send(sender, "storage-error"));
+            }
+        };
+        if (service.isLazyAccountModeEnabled()) {
+            plugin.getServer().getAsyncScheduler().runNow(plugin, task -> loadAndReply.run());
+        } else {
+            loadAndReply.run();
+        }
+        return true;
+    }
+
+    private boolean handleInfo(CommandSender sender, Command command, String[] args) {
+        if (!sender.hasPermission("openeco.command.eco.info")) {
+            messages.send(sender, "no-permission");
+            return true;
+        }
+        if (args.length != 2) {
+            messages.sendOrDefault(sender, "eco-info-usage",
+                    "<red>Usage: /<command> info <player>",
+                    Placeholder.unparsed("command", command.getName()));
+            return true;
+        }
+        var optTarget = service.findByName(args[1]);
+        if (optTarget.isEmpty()) {
+            messages.send(sender, "account-not-found", Placeholder.unparsed("player", args[1]));
+            return true;
+        }
+        AccountRecord target = optTarget.get();
+        List<String> currencyIds = new ArrayList<>(service.getCurrencyIds());
+        Map<String, BigDecimal> balances = new LinkedHashMap<>();
+        for (String currencyId : currencyIds) {
+            balances.put(currencyId, target.getBalance(currencyId));
+        }
+        Runnable loadAndReply = () -> {
+            try {
+                long lastSeen = service.loadLastSeen(target.getId());
+                int txCount = service.countAllTransactions(target.getId());
+                String lastSeenText = lastSeen > 0L
+                        ? LAST_SEEN_FORMAT.format(Instant.ofEpochMilli(lastSeen))
+                        : "Never";
+                dispatchReply(sender, () -> {
+                    messages.sendOrDefault(sender, "eco-info-header",
+                            "<gold><bold>--- Account Info: <player> ---</bold></gold>",
+                            Placeholder.unparsed("player", target.getLastKnownName()));
+                    messages.sendOrDefault(sender, "eco-info-uuid",
+                            "<gray>UUID: <white><uuid>",
+                            Placeholder.unparsed("uuid", target.getId().toString()));
+                    if (target.isSystemAccount()) {
+                        messages.sendOrDefault(sender, "eco-info-system",
+                                "<gray>Type: <aqua>System account");
+                    }
+                    messages.sendOrDefault(sender, "eco-info-frozen",
+                            "<gray>Frozen: <white><status>",
+                            Placeholder.unparsed("status", target.isFrozen() ? "Yes" : "No"));
+                    messages.sendOrDefault(sender, "eco-info-last-seen",
+                            "<gray>Last seen: <white><last_seen>",
+                            Placeholder.unparsed("last_seen", lastSeenText));
+                    messages.sendOrDefault(sender, "eco-info-transactions",
+                            "<gray>Transactions: <white><count>",
+                            Placeholder.unparsed("count", String.valueOf(txCount)));
+                    for (Map.Entry<String, BigDecimal> entry : balances.entrySet()) {
+                        messages.sendOrDefault(sender, "eco-info-balance-entry",
+                                "<gray>- <white><currency><gray>: <yellow><balance> <dark_gray>(<short>)",
+                                Placeholder.unparsed("currency", entry.getKey()),
+                                Placeholder.unparsed("balance", service.format(entry.getValue(), entry.getKey())),
+                                Placeholder.unparsed("short", service.formatShort(entry.getValue(), entry.getKey())));
+                    }
+                });
+            } catch (SQLException | RuntimeException e) {
+                plugin.getLogger().warning("Failed to load account info for " + target.getId() + ": " + e.getMessage());
+                dispatchReply(sender, () -> messages.send(sender, "storage-error"));
+            }
+        };
+        if (service.isLazyAccountModeEnabled()) {
+            plugin.getServer().getAsyncScheduler().runNow(plugin, task -> loadAndReply.run());
+        } else {
+            loadAndReply.run();
+        }
+        return true;
+    }
+
+    private void dispatchReply(CommandSender sender, Runnable reply) {
+        if (!service.isLazyAccountModeEnabled()) {
+            reply.run();
+            return;
+        }
+        if (sender instanceof Player player) {
+            player.getScheduler().run(plugin, task -> reply.run(), () -> { });
+            return;
+        }
+        plugin.getServer().getGlobalRegionScheduler().run(plugin, task -> reply.run());
     }
 
     private static String adminSource(CommandSender sender) {

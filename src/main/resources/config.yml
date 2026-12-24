@@ -134,10 +134,24 @@ baltop:
   page-size: 10
   # Seconds between background refreshes of dirty leaderboard snapshots
   refresh-interval-seconds: 30
+  # Display compact balances in /baltop using number-format.suffixes (e.g. 1.5k instead of 1500.00)
+  short-format: false
   # Account names or UUIDs hidden from /baltop, the top placeholders, and the
   # leaderboard API. Name matching ignores case. System accounts such as the
   # treasury are always hidden.
   excluded-accounts: []
+
+number-format:
+  # Custom suffixes shared by command input (e.g. /pay Steve 1.5k) and short display
+  # formatting (%openeco_balance_short%, baltop.short-format). Keys are case-insensitive;
+  # values must be finite numbers greater than 1. Set suffixes to {} to disable them.
+  suffixes:
+    k: 1000
+    m: 1000000
+    b: 1000000000
+    t: 1000000000000
+  # Maximum decimal digits shown in short format (0-4).
+  short-decimal-digits: 1
 
 history:
   # Must be greater than 0
@@ -260,14 +274,16 @@ messages:
   pay-cooldown: "<red>Please wait <yellow><seconds>s <red>before paying again."
   pay-confirm-required: "<yellow>Send <white><amount> <yellow>to <white><player><yellow>? They receive <white><received><yellow>. <confirm> <gray>(or run the command again within <seconds>s)"
 
-  eco-usage: "<red>Usage: /<command> <give|take|set|reset|delete|freeze|unfreeze|rename|reload> <player> [amount] [currency]"
+  eco-usage: "<red>Usage: /<command> <give|take|set|reset|delete|freeze|unfreeze|rename|info|supply|reload> <player> [amount] [currency]"
   eco-delete-usage: "<red>Usage: /<command> delete <player>"
   eco-freeze-usage: "<red>Usage: /<command> freeze <player>"
   eco-unfreeze-usage: "<red>Usage: /<command> unfreeze <player>"
   eco-rename-usage: "<red>Usage: /<command> rename <player> <newname>"
   eco-reset-usage: "<red>Usage: /<command> reset <player> [currency]"
+  eco-info-usage: "<red>Usage: /<command> info <player>"
+  eco-supply-usage: "<red>Usage: /<command> supply [currency]"
   eco-amount-usage: "<red>Usage: /<command> <subcommand> <player> <amount> [currency]"
-  eco-unknown-subcommand: "<red>Unknown subcommand. Use: give, take, set, reset, delete, freeze, unfreeze, rename, reload."
+  eco-unknown-subcommand: "<red>Unknown subcommand. Use: give, take, set, reset, delete, freeze, unfreeze, rename, info, supply, reload."
   eco-failed: "<red>Failed: <gray><reason>"
   eco-give: "<green>Gave <yellow><amount> <green>to <yellow><player><green>. New balance: <yellow><balance>"
   eco-give-failed: "<red>Failed to give money to <yellow><player><red>."
@@ -291,6 +307,16 @@ messages:
   eco-rename-invalid: "<red>Invalid name: <yellow><new_name><red>."
   eco-rename-failed: "<red>Failed to rename <yellow><player><red>'s account."
   eco-system-account-protected: "<red>That account is managed by the server and cannot be renamed, deleted, or frozen."
+  eco-info-header: "<gold><bold>--- Account Info: <player> ---</bold></gold>"
+  eco-info-uuid: "<gray>UUID: <white><uuid>"
+  eco-info-system: "<gray>Type: <aqua>System account"
+  eco-info-frozen: "<gray>Frozen: <white><status>"
+  eco-info-last-seen: "<gray>Last seen: <white><last_seen>"
+  eco-info-transactions: "<gray>Transactions: <white><count>"
+  eco-info-balance-entry: "<gray>- <white><currency><gray>: <yellow><balance> <dark_gray>(<short>)"
+  eco-supply-header: "<gold><bold>--- Economy Supply (<currency>) ---</bold></gold>"
+  eco-supply-total: "<gray>Players total: <yellow><balance> <dark_gray>(<short>)"
+  eco-supply-treasury: "<gray>Treasury (<name>): <yellow><balance> <dark_gray>(<short>)"
 
   baltop-usage: "<red>Usage: /<command> [page] [currency]"
   baltop-header: "<gold><bold>--- Balance Top (page <page>/<total>) ---</bold></gold>"
@@ -344,4 +370,4 @@ messages:
   offline-payments-more: "<gray>... and <yellow><count> <gray>more. Use /history to see all of them."
 
 # Internal schema version used by OpenEco config migration. Do not remove unless resetting migrations.
-config-version: 1
+config-version: 2

@@ -99,6 +99,51 @@ class OpenEcoPlaceholderExpansionTest {
     }
 
     @Test
+    void shortAndGlobalSupplyTreasuryPlaceholdersWork() {
+        when(player.getUniqueId()).thenReturn(accountId);
+        when(service.hasCurrency("gems")).thenReturn(true);
+        when(service.getFractionalDigits()).thenReturn(2);
+        when(service.getFractionalDigits("gems")).thenReturn(2);
+        when(service.getBalance(accountId)).thenReturn(new BigDecimal("1500.00"));
+        when(service.formatShort(new BigDecimal("1500.00"))).thenReturn("1.5k Dollars");
+        when(service.getBalance(accountId, "gems")).thenReturn(new BigDecimal("2500.00"));
+        when(service.formatShort(new BigDecimal("2500.00"), "gems")).thenReturn("2.5k Gems");
+        when(service.getLeaderboardEntry(1, "gems"))
+                .thenReturn(new LeaderboardEntry(accountId, "Alice", new BigDecimal("5000.00")));
+        when(service.formatShort(new BigDecimal("5000.00"), "gems")).thenReturn("5k Gems");
+        when(service.getTotalSupply()).thenReturn(new BigDecimal("10000.00"));
+        when(service.getTotalSupply("gems")).thenReturn(new BigDecimal("7000.00"));
+        when(service.getTreasuryBalance()).thenReturn(new BigDecimal("250.00"));
+        when(service.getTreasuryBalance("gems")).thenReturn(new BigDecimal("50.00"));
+
+        assertEquals("1.5k Dollars", expansion.onRequest(player, "balance_short"));
+        assertEquals("2.5k Gems", expansion.onRequest(player, "balance_short_gems"));
+        assertEquals("5k Gems", expansion.onRequest(null, "top_1_balance_short_gems"));
+        assertEquals("10000.00", expansion.onRequest(null, "total_supply"));
+        assertEquals("7000.00", expansion.onRequest(null, "total_supply_gems"));
+        assertEquals("250.00", expansion.onRequest(null, "treasury_balance"));
+        assertEquals("50.00", expansion.onRequest(null, "treasury_balance_gems"));
+    }
+
+    @Test
+    void lazySupplyPlaceholderSharesGlobalSnapshot() {
+        OfflinePlayer other = org.mockito.Mockito.mock(OfflinePlayer.class);
+        when(service.isLazyAccountModeEnabled()).thenReturn(true);
+        when(service.getLeaderboardRefreshIntervalMillis()).thenReturn(30_000L);
+        when(service.hasCurrency("gems")).thenReturn(true);
+        when(service.getFractionalDigits("gems")).thenReturn(2);
+        when(service.getTotalSupply("gems")).thenReturn(new BigDecimal("7000.00"));
+        when(service.supplyAsync(org.mockito.ArgumentMatchers.<Supplier<String>>any()))
+                .thenAnswer(invocation -> CompletableFuture.completedFuture(
+                        invocation.<Supplier<String>>getArgument(0).get()));
+
+        expansion.onRequest(player, "total_supply_gems");
+        assertEquals("7000.00", expansion.onRequest(other, "total_supply_gems"));
+
+        verify(service, times(1)).getTotalSupply("gems");
+    }
+
+    @Test
     void rawBalancePlaceholdersScaleToCurrencyFractionalDigits() {
         when(player.getUniqueId()).thenReturn(accountId);
         when(service.hasCurrency("gems")).thenReturn(true);
@@ -107,10 +152,14 @@ class OpenEcoPlaceholderExpansionTest {
         when(service.getBalance(accountId)).thenReturn(new BigDecimal("150.00000000"));
         when(service.getBalance(accountId, "gems")).thenReturn(new BigDecimal("42.00000000"));
         when(service.getLeaderboardEntry(1, "gems"))
-                .thenReturn(new LeaderboardEntry(accountId, "Alice", new BigDecimal("99.12600000")));
+                .thenReturn(new LeaderboardEntry(accountId, "Alice", new BigDecimal("99.00000000")));
+        when(service.getTotalSupply()).thenReturn(new BigDecimal("1000.12600000"));
+        when(service.getTreasuryBalance()).thenReturn(new BigDecimal("25.00000000"));
 
         assertEquals("150.00", expansion.onRequest(player, "balance"));
         assertEquals("42", expansion.onRequest(player, "balance_gems"));
         assertEquals("99", expansion.onRequest(null, "top_1_balance_gems"));
+        assertEquals("1000.13", expansion.onRequest(null, "total_supply"));
+        assertEquals("25.00", expansion.onRequest(null, "treasury_balance"));
     }
 }

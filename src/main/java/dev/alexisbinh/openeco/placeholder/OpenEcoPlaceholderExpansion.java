@@ -56,14 +56,14 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
         if (!service.isLazyAccountModeEnabled() || !isStorageBacked(params)) {
             return resolveRequest(player, params);
         }
-        if (player == null && !params.startsWith("top_")) return "";
+        if (player == null && !isGlobalPlaceholder(params)) return "";
         String fallback = fallback(params);
         if (fallback == null) return resolveRequest(player, params);
-        // Leaderboard placeholders return global data, so one snapshot serves every viewer.
-        String owner = player == null || params.startsWith("top_")
+        // Leaderboard and aggregate placeholders return global data, so one snapshot serves every viewer.
+        String owner = player == null || isGlobalPlaceholder(params)
                 ? "global"
                 : player.getUniqueId().toString();
-        long ttl = params.startsWith("rank") || params.startsWith("top_")
+        long ttl = params.startsWith("rank") || isGlobalPlaceholder(params)
                 ? TimeUnit.MILLISECONDS.toNanos(service.getLeaderboardRefreshIntervalMillis())
                 : TimeUnit.SECONDS.toNanos(1);
         return snapshots.get(owner + ':' + params, ttl, fallback,
@@ -85,6 +85,16 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
             String currencyId = params.substring("balance_formatted_".length());
             if (!service.hasCurrency(currencyId)) return "";
             return service.format(service.getBalance(player.getUniqueId(), currencyId), currencyId);
+        }
+        if (params.equals("balance_short")) {
+            if (player == null) return "";
+            return service.formatShort(service.getBalance(player.getUniqueId()));
+        }
+        if (params.startsWith("balance_short_")) {
+            if (player == null) return "";
+            String currencyId = params.substring("balance_short_".length());
+            if (!service.hasCurrency(currencyId)) return "";
+            return service.formatShort(service.getBalance(player.getUniqueId(), currencyId), currencyId);
         }
         if (params.startsWith("balance_")) {
             if (player == null) return "";
@@ -122,6 +132,20 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
             if (player == null) return "";
             return String.valueOf(service.isFrozen(player.getUniqueId()));
         }
+        if (params.equals("total_supply")) {
+            return formatRaw(service.getTotalSupply());
+        }
+        if (params.startsWith("total_supply_")) {
+            String currencyId = params.substring("total_supply_".length());
+            return service.hasCurrency(currencyId) ? formatRaw(service.getTotalSupply(currencyId), currencyId) : "";
+        }
+        if (params.equals("treasury_balance")) {
+            return formatRaw(service.getTreasuryBalance());
+        }
+        if (params.startsWith("treasury_balance_")) {
+            String currencyId = params.substring("treasury_balance_".length());
+            return service.hasCurrency(currencyId) ? formatRaw(service.getTreasuryBalance(currencyId), currencyId) : "";
+        }
 
         // ── Baltop placeholders: top_<n>_name / top_<n>_balance ─────────────
         // e.g. %openeco_top_1_name%, %openeco_top_3_balance%
@@ -146,6 +170,7 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
                     case "name" -> "---";
                     case "balance" -> "0";
                     case "balance_formatted" -> service.format(BigDecimal.ZERO, parsed.currencyId());
+                    case "balance_short" -> service.formatShort(BigDecimal.ZERO, parsed.currencyId());
                     default -> "";
                 };
             }
@@ -153,6 +178,7 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
                 case "name" -> entry.name();
                 case "balance" -> formatRaw(entry.balance(), parsed.currencyId());
                 case "balance_formatted" -> service.format(entry.balance(), parsed.currencyId());
+                case "balance_short" -> service.formatShort(entry.balance(), parsed.currencyId());
                 default -> "";
             };
         }
@@ -160,14 +186,23 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
         return null; // unknown placeholder
     }
 
+    private static boolean isGlobalPlaceholder(String params) {
+        return params.startsWith("top_")
+                || params.equals("total_supply")
+                || params.startsWith("total_supply_")
+                || params.equals("treasury_balance")
+                || params.startsWith("treasury_balance_");
+    }
+
     private boolean isStorageBacked(String params) {
         return params.equals("balance")
                 || params.equals("balance_formatted")
+                || params.equals("balance_short")
                 || params.startsWith("balance_")
                 || params.equals("rank")
                 || params.startsWith("rank_")
                 || params.equals("frozen")
-                || params.startsWith("top_");
+                || isGlobalPlaceholder(params);
     }
 
     private @Nullable String fallback(String params) {
@@ -177,12 +212,26 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
             String currencyId = params.substring("balance_formatted_".length());
             return service.hasCurrency(currencyId) ? service.format(BigDecimal.ZERO, currencyId) : null;
         }
+        if (params.equals("balance_short")) return service.formatShort(BigDecimal.ZERO);
+        if (params.startsWith("balance_short_")) {
+            String currencyId = params.substring("balance_short_".length());
+            return service.hasCurrency(currencyId) ? service.formatShort(BigDecimal.ZERO, currencyId) : null;
+        }
         if (params.startsWith("balance_")) {
             String currencyId = params.substring("balance_".length());
             return service.hasCurrency(currencyId) ? "0" : null;
         }
         if (params.equals("rank") || params.startsWith("rank_")) return "";
         if (params.equals("frozen")) return "false";
+        if (params.equals("total_supply") || params.equals("treasury_balance")) return "0";
+        if (params.startsWith("total_supply_")) {
+            String currencyId = params.substring("total_supply_".length());
+            return service.hasCurrency(currencyId) ? "0" : null;
+        }
+        if (params.startsWith("treasury_balance_")) {
+            String currencyId = params.substring("treasury_balance_".length());
+            return service.hasCurrency(currencyId) ? "0" : null;
+        }
         if (params.startsWith("top_")) {
             String rest = params.substring(4);
             int underscore = rest.indexOf('_');
@@ -193,6 +242,7 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
                 case "name" -> "---";
                 case "balance" -> "0";
                 case "balance_formatted" -> service.format(BigDecimal.ZERO, parsed.currencyId());
+                case "balance_short" -> service.formatShort(BigDecimal.ZERO, parsed.currencyId());
                 default -> null;
             };
         }
@@ -208,7 +258,7 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
     }
 
     private @Nullable ParsedTopField parseTopField(String descriptor) {
-        for (String field : List.of("balance_formatted", "balance", "name")) {
+        for (String field : List.of("balance_formatted", "balance_short", "balance", "name")) {
             if (descriptor.equals(field)) {
                 return new ParsedTopField(field, service.getCurrencyId());
             }

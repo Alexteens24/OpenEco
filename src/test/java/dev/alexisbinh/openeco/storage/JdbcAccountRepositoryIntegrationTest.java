@@ -160,6 +160,49 @@ class JdbcAccountRepositoryIntegrationTest {
     }
 
     @Test
+    void sumBalancesDeduplicatesCaseVariantsAndExcludesSystemAccounts() throws Exception {
+        for (DatabaseDialect dialect : List.of(DatabaseDialect.SQLITE, DatabaseDialect.H2)) {
+            String filename = "sum-balances-" + dialect.name().toLowerCase(Locale.ROOT)
+                    + (dialect == DatabaseDialect.SQLITE ? ".db" : "");
+            JdbcAccountRepository repository = new JdbcAccountRepository(
+                    dialect, tempDir.toString(), filename, "openeco");
+            try {
+                UUID aliceId = UUID.randomUUID();
+                UUID bobId = UUID.randomUUID();
+                UUID treasuryId = UUID.randomUUID();
+                AccountRecord alice = new AccountRecord(aliceId, "Alice", new BigDecimal("20.00"), 1L, 1L);
+                AccountRecord bob = new AccountRecord(bobId, "Bob", new BigDecimal("10.50"), 1L, 1L);
+                AccountRecord treasury = new AccountRecord(treasuryId, "Server-Treasury", "openeco",
+                        java.util.Map.of("openeco", new BigDecimal("500.00")), 1L, 1L, true);
+                repository.upsertBatch(List.of(alice, bob, treasury));
+
+                if (dialect == DatabaseDialect.H2) {
+                    try (Connection connection = DriverManager.getConnection(
+                            dialect.getJdbcUrl(tempDir.toString(), filename));
+                         PreparedStatement duplicate = connection.prepareStatement(
+                                 "INSERT INTO account_balances(account_id,currency_id,normalized_currency_id,balance,updated_at) VALUES(?,?,?,?,?)")) {
+                        duplicate.setString(1, aliceId.toString());
+                        duplicate.setString(2, "OpenEco");
+                        duplicate.setString(3, "openeco");
+                        duplicate.setBigDecimal(4, new BigDecimal("99.00"));
+                        duplicate.setLong(5, 2L);
+                        duplicate.executeUpdate();
+                    }
+                    // Latest row (99.00) wins over 20.00; no double-counting (99.00 + 10.50 = 109.50)
+                    assertEquals(0, new BigDecimal("109.50").compareTo(repository.sumBalances("OPENeco", false)));
+                    assertEquals(0, new BigDecimal("609.50").compareTo(repository.sumBalances("OPENeco", true)));
+                } else {
+                    assertEquals(0, new BigDecimal("30.50").compareTo(repository.sumBalances("openeco", false)));
+                    assertEquals(0, new BigDecimal("530.50").compareTo(repository.sumBalances("openeco", true)));
+                }
+                assertEquals(0, BigDecimal.ZERO.compareTo(repository.sumBalances("gems", false)));
+            } finally {
+                repository.close();
+            }
+        }
+    }
+
+    @Test
     void upsertLoadHistoryAndDeleteWorkAgainstH2() throws Exception {
         JdbcAccountRepository repository = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "economy-test");
         try {

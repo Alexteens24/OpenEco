@@ -132,6 +132,9 @@ public class AccountService {
     private final Object accountIdentityLock = new Object();
     private final AccountRegistry accountRegistry = new AccountRegistry();
     private final LeaderboardCache leaderboardCache = new LeaderboardCache();
+    private record CachedSupply(BigDecimal value, long loadedAtNanos) {}
+    private final java.util.concurrent.ConcurrentHashMap<String, CachedSupply> totalSupplyCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private final TransactionHistoryService transactionHistoryService;
     private final EventDispatcher eventDispatcher;
     private final EconomyOperations economyOperations;
@@ -268,6 +271,7 @@ public class AccountService {
         syncConfiguredCurrencies(updated);
         leaderboardCache.configureCurrencies(updated.currencies().all().stream().map(CurrencyDefinition::id).toList());
         leaderboardCache.markAllDirty();
+        totalSupplyCache.clear();
     }
 
     public boolean isCrossServerEnabled() {
@@ -681,6 +685,10 @@ public class AccountService {
                 playerId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
     }
 
+    public int countAllTransactions(UUID playerId) throws SQLException {
+        return transactionHistoryService.countTransactions(playerId, null, 0L, Long.MAX_VALUE, null);
+    }
+
     public long loadLastSeen(UUID playerId) throws SQLException {
         return repository.loadLastSeen(playerId);
     }
@@ -829,7 +837,20 @@ public class AccountService {
         return currency.format(amount);
     }
 
+    public String formatShort(BigDecimal amount) {
+        return formatShort(amount, config.currencyId());
+    }
+
+    public String formatShort(BigDecimal amount, String currencyId) {
+        CurrencyDefinition currency = resolveCurrency(currencyId);
+        if (currency == null) {
+            return amount.toPlainString();
+        }
+        return currency.formatShort(amount, config.numberSuffixes());
+    }
+
     public String getCurrencyId() { return config.currencyId(); }
+    public NumberSuffixes getNumberSuffixes() { return config.numberSuffixes(); }
     public String getCurrencySingular() { return config.currencySingular(); }
     public String getCurrencyPlural() { return config.currencyPlural(); }
     public int getFractionalDigits() { return config.fractionalDigits(); }
@@ -878,8 +899,53 @@ public class AccountService {
     public int getOfflinePaymentNotificationMaxAgeDays() {
         return config.offlinePaymentNotificationMaxAgeDays();
     }
+    public BigDecimal getTotalSupply() {
+        return getTotalSupply(config.currencyId());
+    }
+
+    /**
+     * Returns the total circulating balance held by non-system accounts for {@code currencyId},
+     * cached for {@link #getBalTopCacheTtlMs()}.
+     */
+    public BigDecimal getTotalSupply(String currencyId) {
+        String resolvedCurrencyId = resolveCurrencyIdOrFallback(currencyId);
+        String cacheKey = resolvedCurrencyId.toLowerCase(java.util.Locale.ROOT);
+        long now = System.nanoTime();
+        long ttlNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(1_000L, config.balTopCacheTtlMs()));
+        CachedSupply cached = totalSupplyCache.get(cacheKey);
+        if (cached != null && now - cached.loadedAtNanos() < ttlNanos) {
+            return cached.value();
+        }
+        BigDecimal total;
+        if (lazyAccountMode) {
+            try {
+                total = repository.sumBalances(resolvedCurrencyId, false);
+            } catch (SQLException e) {
+                throw new OpenEcoApiException("Failed to compute total supply", e);
+            }
+        } else {
+            total = BigDecimal.ZERO;
+            for (AccountRecord record : accountRegistry.liveRecords()) {
+                if (!record.isSystemAccount()) {
+                    total = total.add(record.getBalance(resolvedCurrencyId));
+                }
+            }
+        }
+        totalSupplyCache.put(cacheKey, new CachedSupply(total, now));
+        return total;
+    }
+
+    public BigDecimal getTreasuryBalance() {
+        return getTreasuryBalance(config.currencyId());
+    }
+
+    public BigDecimal getTreasuryBalance(String currencyId) {
+        return getBalance(TREASURY_ACCOUNT_ID, resolveCurrencyIdOrFallback(currencyId));
+    }
+
     public long getBalTopCacheTtlMs() { return config.balTopCacheTtlMs(); }
     public int getBalTopPageSize() { return config.balTopPageSize(); }
+    public boolean isBalTopShortFormatEnabled() { return config.balTopShortFormat(); }
     public int getHistoryPageSize() { return config.historyPageSize(); }
     public int getHistoryRetentionDays() { return config.historyRetentionDays(); }
     /** Returns the formatted max balance string, or null if unlimited. */

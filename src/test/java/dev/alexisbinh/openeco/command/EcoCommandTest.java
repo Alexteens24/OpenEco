@@ -143,4 +143,55 @@ class EcoCommandTest {
         assertEquals("Take failed for Alice. Insufficient funds.", serializer.serialize(sent.getAllValues().get(2)));
         assertEquals("Limit 100 for Alice", serializer.serialize(sent.getAllValues().get(3)));
     }
+
+    @Test
+    void supplyAndInfoSubcommandsRespectPermissionsAndRenderDetails() throws Exception {
+        CommandSender admin = mock(CommandSender.class);
+        when(admin.hasPermission(org.mockito.ArgumentMatchers.anyString())).thenReturn(true);
+        when(service.hasCurrency("openeco")).thenReturn(true);
+        when(service.getCanonicalCurrencyId("openeco")).thenReturn("openeco");
+        when(service.getCurrencyId()).thenReturn("openeco");
+        when(service.getTotalSupply("openeco")).thenReturn(new java.math.BigDecimal("1500.00"));
+        when(service.isTreasuryTaxRoutingEnabled()).thenReturn(true);
+        when(service.getTreasuryAccountName()).thenReturn("Server-Treasury");
+        when(service.getTreasuryBalance("openeco")).thenReturn(new java.math.BigDecimal("200.00"));
+        when(service.format(new java.math.BigDecimal("1500.00"), "openeco")).thenReturn("1500.00 Dollars");
+        when(service.formatShort(new java.math.BigDecimal("1500.00"), "openeco")).thenReturn("1.5k Dollars");
+        when(service.format(new java.math.BigDecimal("200.00"), "openeco")).thenReturn("200.00 Dollars");
+        when(service.formatShort(new java.math.BigDecimal("200.00"), "openeco")).thenReturn("200.00 Dollars");
+
+        assertEquals(List.of("gems", "openeco"),
+                command.onTabComplete(admin, bukkitCommand, "eco", new String[]{"supply", ""}));
+        assertEquals(List.of("Alice"),
+                command.onTabComplete(admin, bukkitCommand, "eco", new String[]{"info", "Al"}));
+        assertTrue(command.onTabComplete(unauthorized, bukkitCommand, "eco", new String[]{"supply", ""}).isEmpty());
+
+        command.onCommand(admin, bukkitCommand, "eco", new String[]{"supply"});
+
+        java.util.UUID aliceId = java.util.UUID.randomUUID();
+        dev.alexisbinh.openeco.model.AccountRecord alice = new dev.alexisbinh.openeco.model.AccountRecord(
+                aliceId, "Alice", "openeco",
+                java.util.Map.of("openeco", new java.math.BigDecimal("1500.00"), "gems", java.math.BigDecimal.TEN),
+                1L, 1L);
+        alice.setFrozen(true);
+        when(service.findByName("Alice")).thenReturn(java.util.Optional.of(alice));
+        when(service.loadLastSeen(aliceId)).thenReturn(0L);
+        when(service.countAllTransactions(aliceId)).thenReturn(7);
+        when(service.format(java.math.BigDecimal.TEN, "gems")).thenReturn("10 Gems");
+        when(service.formatShort(java.math.BigDecimal.TEN, "gems")).thenReturn("10 Gems");
+
+        command.onCommand(admin, bukkitCommand, "eco", new String[]{"info", "Alice"});
+
+        org.mockito.ArgumentCaptor<net.kyori.adventure.text.Component> sent =
+                org.mockito.ArgumentCaptor.forClass(net.kyori.adventure.text.Component.class);
+        org.mockito.Mockito.verify(admin, org.mockito.Mockito.atLeastOnce()).sendMessage(sent.capture());
+        var serializer = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText();
+        String output = sent.getAllValues().stream().map(serializer::serialize).reduce("", (a, b) -> a + "\n" + b);
+        assertTrue(output.contains("1500.00 Dollars (1.5k Dollars)"), output);
+        assertTrue(output.contains("Treasury (Server-Treasury): 200.00 Dollars"), output);
+        assertTrue(output.contains("Frozen: Yes"), output);
+        assertTrue(output.contains("Last seen: Never"), output);
+        assertTrue(output.contains("Transactions: 7"), output);
+        assertTrue(output.contains("gems: 10 Gems"), output);
+    }
 }

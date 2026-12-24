@@ -89,7 +89,7 @@ public class PayCommand implements TabExecutor {
             return true;
         }
 
-        AmountArgument.AmountParse parsed = AmountArgument.parse(args[1], false);
+        AmountArgument.AmountParse parsed = AmountArgument.parse(args[1], false, service.getNumberSuffixes());
         if (!parsed.accepted()) {
             messages.send(payer, parsed.messageKey(), Placeholder.unparsed("reason", parsed.reason()));
             return true;

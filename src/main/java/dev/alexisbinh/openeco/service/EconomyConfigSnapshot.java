@@ -40,6 +40,7 @@ record EconomyConfigSnapshot(
         BigDecimal maxBalance,
         long balTopCacheTtlMs,
         int balTopPageSize,
+        boolean balTopShortFormat,
         int historyPageSize,
         int historyRetentionDays,
         TaxDestination taxDestination,
@@ -48,7 +49,8 @@ record EconomyConfigSnapshot(
         long payConfirmTimeoutMs,
         boolean offlinePaymentNotificationsEnabled,
         int offlinePaymentNotificationMaxLines,
-        int offlinePaymentNotificationMaxAgeDays
+        int offlinePaymentNotificationMaxAgeDays,
+        NumberSuffixes numberSuffixes
 ) {
 
     static EconomyConfigSnapshot from(FileConfiguration config) {
@@ -103,6 +105,7 @@ record EconomyConfigSnapshot(
                 defaultCurrency.maxBalance(),
                 leaderboardRefreshMs,
                 balTopPageSize,
+                config.getBoolean("baltop.short-format", false),
                 historyPageSize,
                 historyRetentionDays,
                 taxDestination,
@@ -111,7 +114,8 @@ record EconomyConfigSnapshot(
                 payConfirmTimeoutMs,
                 config.getBoolean("notifications.offline-payments.enabled", true),
                 positiveInt(config, "notifications.offline-payments.max-lines", 5),
-                positiveInt(config, "notifications.offline-payments.max-age-days", 30));
+                positiveInt(config, "notifications.offline-payments.max-age-days", 30),
+                NumberSuffixes.from(config));
     }
 
     private static TaxDestination parseTaxDestination(String raw) {

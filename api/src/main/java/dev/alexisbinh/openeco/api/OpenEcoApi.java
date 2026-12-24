@@ -265,4 +265,24 @@ public interface OpenEcoApi {
      */
     ExchangeResult convertCurrency(UUID accountId, String fromCurrencyId, String toCurrencyId,
                                    BigDecimal debited, BigDecimal credited);
+
+    /**
+     * Returns the total circulating balance held by non-system player accounts for
+     * {@code currencyId}. System accounts (such as the tax treasury) are excluded.
+     *
+     * @throws IllegalArgumentException if {@code currencyId} is unknown
+     */
+    default BigDecimal getTotalSupply(String currencyId) {
+        throw new UnsupportedOperationException("getTotalSupply is not implemented by this provider");
+    }
+
+    /**
+     * Returns the balance held by the server-owned treasury account for {@code currencyId},
+     * or {@link BigDecimal#ZERO} if no treasury account exists.
+     *
+     * @throws IllegalArgumentException if {@code currencyId} is unknown
+     */
+    default BigDecimal getTreasuryBalance(String currencyId) {
+        throw new UnsupportedOperationException("getTreasuryBalance is not implemented by this provider");
+    }
 }

@@ -233,11 +233,27 @@ Number of entries per `/baltop` page.
 </ConfigProperty>
 
 <ConfigProperty name="refresh-interval-seconds" value="30" type="number">
-Seconds between background refreshes of dirty leaderboard snapshots. Also affects PlaceholderAPI top placeholders.
+Seconds between background refreshes of dirty leaderboard snapshots. Also affects PlaceholderAPI top and supply placeholders.
+</ConfigProperty>
+
+<ConfigProperty name="short-format" value="false" type="boolean">
+Display compact balances in `/baltop` using `number-format.suffixes` (for example `1.5k` instead of `1500.00`).
 </ConfigProperty>
 
 <ConfigProperty name="excluded-accounts" value="[]" type="string list">
 Account names or UUIDs hidden from `/baltop`, the top placeholders, and the leaderboard API. Name matching ignores case. System accounts such as the treasury are always hidden. In eager mode a change applies on the next leaderboard refresh; in lazy mode it applies immediately.
+</ConfigProperty>
+
+</ConfigGroup>
+
+<ConfigGroup name="number-format">
+
+<ConfigProperty name="suffixes" value="{k: 1000, m: 1000000, b: 1000000000, t: 1000000000000}" type="map">
+Custom trailing suffixes shared by command input (e.g. `/pay Steve 1.5k`) and compact display formatting (`%openeco_balance_short%`, `baltop.short-format`). Matching is case-insensitive (longest suffix first), display preserves the configured key casing, and values must be finite numbers greater than `1`. Set to `{}` to disable suffixes.
+</ConfigProperty>
+
+<ConfigProperty name="short-decimal-digits" value="1" type="integer">
+Maximum decimal digits shown in compact display formatting (`0–4`). Trailing zeroes are stripped.
 </ConfigProperty>
 
 </ConfigGroup>
