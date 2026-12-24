@@ -51,8 +51,9 @@ For network mode, also:
 
 Use MySQL, MariaDB, or PostgreSQL when you need one shared database for backend handoff.
 
-- Required for proxy-assisted cross-server mode.
-- Still not a distributed ledger — assume one active writer per account.
+- Required for cross-server mode.
+- With the default `cross-server.write-mode: handoff`, assume one active writer per account (last-writer-wins).
+- Set `cross-server.write-mode: db-authoritative` (opt-in, restart required) when multiple backends may mutate the same account, offline players, or shared `Server-Treasury` concurrently. Keep the database on the same host or low-latency LAN; third-party plugins calling synchronous Vault v1 on the main thread incur one preview read plus one DB transaction per write. With `db-authoritative`, `proxy-addon` is no longer required for money safety — it only speeds up cache refreshes on server switches.
 
 ### MySQL InnoDB Cluster and Group Replication
 

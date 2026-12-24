@@ -7,7 +7,7 @@ Migration edits your file **in place**: it only retires the settings it replaces
 Click any option below to view additional information.
 
 ::: tip Apply most changes without a restart
-After editing `config.yml`, run `/eco reload` to apply messages and most runtime rules. Storage backends, the `commands` section, `cross-server.enabled`, `account-loading.mode`, and `account-loading.lazy.cache.enabled` still require a restart.
+After editing `config.yml`, run `/eco reload` to apply messages and most runtime rules. Storage backends, the `commands` section, `cross-server.enabled`, `cross-server.write-mode`, `account-loading.mode`, and `account-loading.lazy.cache.enabled` still require a restart.
 :::
 
 <ConfigGroup name="currencies">
@@ -351,7 +351,13 @@ If a name is already used by another plugin, OpenEco logs a warning and the comm
 <ConfigGroup name="cross-server">
 
 <ConfigProperty name="enabled" value="false" type="boolean">
-Enable proxy-assisted account handoff sync. Requires MySQL, MariaDB, or PostgreSQL on every backend. **Restart required.** Do not enable on single-server setups.
+Enable cross-server sync against a shared remote database. Requires MySQL, MariaDB, or PostgreSQL on every backend. **Restart required.** Do not enable on single-server setups.
+</ConfigProperty>
+
+<ConfigProperty name="write-mode" value="handoff" type="string">
+Write strategy when `cross-server.enabled` is `true`. **Restart required.**
+- `handoff` *(default)*: in-memory updates flushed on quit/autosave (last-writer-wins; assumes one active authority per account).
+- `db-authoritative`: opt-in transactional mode using `SELECT ... FOR UPDATE`, targeted single-currency updates, tail-end delta increments for `Server-Treasury` tax credits, and `accounts.version` checks. Prevents lost updates across servers (including `/eco give`, offline `/pay`, `Vault`/`OpenEcoApi`, and treasury tax) at the cost of one preview read plus one DB transaction per write. Commands run asynchronously in this mode; synchronous third-party `Vault` v1 calls on the main thread incur DB latency.
 </ConfigProperty>
 
 </ConfigGroup>
@@ -463,6 +469,7 @@ commands:
 
 cross-server:
   enabled: false
+  write-mode: handoff
 ```
 
 See [Production guide](/docs/production) for recommended starting values on live servers.

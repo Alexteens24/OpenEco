@@ -36,6 +36,8 @@ public final class AccountRecord {
     private volatile boolean dirty;
     private volatile boolean frozen;
     private final boolean systemAccount;
+    private volatile long version;
+    private volatile boolean persisted;
 
     public AccountRecord(UUID id, String lastKnownName, BigDecimal balance, long createdAt, long updatedAt) {
         this(id, lastKnownName, "openeco", Map.of("openeco", Objects.requireNonNull(balance, "balance")), createdAt, updatedAt);
@@ -80,6 +82,8 @@ public final class AccountRecord {
     public boolean isFrozen() { return frozen; }
     /** System accounts (e.g. the tax treasury) are hidden from name lookups and protected from admin edits. */
     public boolean isSystemAccount() { return systemAccount; }
+    public long getVersion() { return version; }
+    public boolean isPersisted() { return persisted; }
 
     public synchronized void setLastKnownName(String name) {
         this.lastKnownName = name;
@@ -117,6 +121,75 @@ public final class AccountRecord {
 
     public synchronized void clearDirty() {
         this.dirty = false;
+    }
+
+    /**
+     * Marks this record as persisted at {@code version} without ever regressing an already
+     * persisted higher version (so a late flush commit cannot overwrite a newer DB mutation).
+     */
+    public synchronized boolean markPersisted(long version) {
+        if (this.persisted && version < this.version) {
+            return false;
+        }
+        this.persisted = true;
+        this.version = version;
+        return true;
+    }
+
+    /**
+     * Applies a database-committed balance change only if {@code committedVersion} is at least
+     * the currently cached version, so a late response never rolls back a newer committed state.
+     */
+    public synchronized boolean applyCommittedBalance(String currencyId, BigDecimal balance,
+                                                      long committedVersion, long updatedAt) {
+        if (this.persisted && committedVersion < this.version) {
+            return false;
+        }
+        putBalance(requireCurrencyId(currencyId), Objects.requireNonNull(balance, "balance"), false);
+        this.updatedAt = Math.max(this.updatedAt, updatedAt);
+        this.version = committedVersion;
+        this.persisted = true;
+        this.dirty = false;
+        return true;
+    }
+
+    public synchronized boolean applyCommittedBalances(Map<String, BigDecimal> committedBalances,
+                                                       long committedVersion, long updatedAt) {
+        if (this.persisted && committedVersion < this.version) {
+            return false;
+        }
+        for (Map.Entry<String, BigDecimal> entry : committedBalances.entrySet()) {
+            putBalance(requireCurrencyId(entry.getKey()), Objects.requireNonNull(entry.getValue(), "balance"), false);
+        }
+        this.updatedAt = Math.max(this.updatedAt, updatedAt);
+        this.version = committedVersion;
+        this.persisted = true;
+        this.dirty = false;
+        return true;
+    }
+
+    public synchronized boolean applyCommittedFrozen(boolean frozen, long committedVersion, long updatedAt) {
+        if (this.persisted && committedVersion < this.version) {
+            return false;
+        }
+        this.frozen = frozen;
+        this.updatedAt = Math.max(this.updatedAt, updatedAt);
+        this.version = committedVersion;
+        this.persisted = true;
+        this.dirty = false;
+        return true;
+    }
+
+    public synchronized boolean applyCommittedName(String name, long committedVersion, long updatedAt) {
+        if (this.persisted && committedVersion < this.version) {
+            return false;
+        }
+        this.lastKnownName = Objects.requireNonNull(name, "name");
+        this.updatedAt = Math.max(this.updatedAt, updatedAt);
+        this.version = committedVersion;
+        this.persisted = true;
+        this.dirty = false;
+        return true;
     }
 
     public synchronized boolean canonicalizeCurrencyIds(Function<String, String> canonicalizer) {
@@ -169,7 +242,39 @@ public final class AccountRecord {
         this.balances.putAll(source.getBalancesSnapshot());
         this.updatedAt = source.getUpdatedAt();
         this.frozen = source.isFrozen();
+        this.version = source.version;
+        this.persisted = source.persisted;
         this.dirty = false;
+    }
+
+    /**
+     * Atomically replaces state from a freshly loaded DB record only when this record is clean
+     * and {@code source} is not older than the currently persisted version.
+     */
+    public boolean overwriteIfNotStale(AccountRecord source) {
+        Objects.requireNonNull(source, "source");
+        if (!id.equals(source.id)) {
+            throw new IllegalArgumentException("Cannot overwrite account " + id + " from " + source.id);
+        }
+        if (source == this) {
+            return false;
+        }
+        AccountRecord snap = source.snapshot();
+        synchronized (this) {
+            if (this.dirty || (this.persisted && snap.persisted && snap.version < this.version)) {
+                return false;
+            }
+            this.lastKnownName = snap.lastKnownName;
+            this.primaryCurrencyId = snap.primaryCurrencyId;
+            this.balances.clear();
+            this.balances.putAll(snap.balances);
+            this.updatedAt = snap.updatedAt;
+            this.frozen = snap.frozen;
+            this.version = snap.version;
+            this.persisted = snap.persisted;
+            this.dirty = false;
+            return true;
+        }
     }
 
     /** Returns an immutable snapshot safe to flush to DB while modifications continue. */
@@ -177,6 +282,8 @@ public final class AccountRecord {
         AccountRecord snap = new AccountRecord(
                 id, lastKnownName, primaryCurrencyId, balances, createdAt, updatedAt, systemAccount);
         snap.frozen = this.frozen;
+        snap.version = this.version;
+        snap.persisted = this.persisted;
         return snap;
     }
 

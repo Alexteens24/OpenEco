@@ -246,6 +246,17 @@ cross-server:
   # Do NOT enable this on single-server setups — it adds unnecessary DB round-trips.
   enabled: false
 
+  # How balance and account mutations are written when cross-server.enabled is true:
+  #   handoff          - (default) in-memory updates flushed on quit/autosave (last-writer-wins).
+  #   db-authoritative - execute writes atomically in the shared database using row locks
+  #                      (SELECT ... FOR UPDATE), targeted currency updates, delta treasury tax
+  #                      increments, and accounts.version checks. Prevents lost updates across
+  #                      backends (including /eco give, offline /pay, Vault/API, and treasury tax)
+  #                      at the cost of one preview read plus one DB transaction per write. Commands
+  #                      run async in this mode. Requires a remote backend (mysql, mariadb, or postgresql).
+  # Requires a restart to take effect after changing.
+  write-mode: handoff
+
 messages:
   no-permission: "<red>You don't have permission to do that."
   console-player-only: "<red>Console must specify a player name."
@@ -370,4 +381,4 @@ messages:
   offline-payments-more: "<gray>... and <yellow><count> <gray>more. Use /history to see all of them."
 
 # Internal schema version used by OpenEco config migration. Do not remove unless resetting migrations.
-config-version: 2
+config-version: 3

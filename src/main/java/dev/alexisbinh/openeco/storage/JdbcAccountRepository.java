@@ -21,9 +21,22 @@ import com.zaxxer.hikari.HikariDataSource;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.TransactionEntry;
 import dev.alexisbinh.openeco.model.TransactionType;
+import dev.alexisbinh.openeco.service.AmountBounds;
 import dev.alexisbinh.openeco.service.LeaderboardEntry;
 import dev.alexisbinh.openeco.service.LeaderboardExclusions;
 import dev.alexisbinh.openeco.service.LeaderboardView;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.AccountStateOutcome;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.BalanceMutationKind;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.BalanceMutationRequest;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.BalanceMutationResult;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.CurrencyConversionRequest;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.CurrencyConversionResult;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.DirectTransferOutcome;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.DirectTransferRequest;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.OptimisticBatchResult;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.PayOutcome;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.PayRequest;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.Status;
 import org.jetbrains.annotations.Nullable;
 
 import java.math.BigDecimal;
@@ -32,17 +45,23 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Logger;
 
 public class JdbcAccountRepository implements AccountRepository {
 
     private static final int ACCOUNT_SCAN_FETCH_SIZE = 1_000;
+    private static final int MAX_TX_RETRIES = 3;
+    private static final BigDecimal MAX_DECIMAL_VALUE = new BigDecimal("9999999999999999999999.99999999");
     private static final String ACCOUNT_SCAN_SQL = """
             SELECT a.id AS account_id,
                    a.name AS account_name,
@@ -50,6 +69,7 @@ public class JdbcAccountRepository implements AccountRepository {
                    a.updated_at AS account_updated_at,
                    a.frozen AS account_frozen,
                    a.is_system AS account_system,
+                   a.version AS account_version,
                    b.currency_id AS balance_currency_id,
                    b.balance AS balance_value,
                    b.updated_at AS balance_updated_at
@@ -165,6 +185,7 @@ public class JdbcAccountRepository implements AccountRepository {
                 ensureColumn(conn, stmt, "accounts", "is_system", "BOOLEAN NOT NULL DEFAULT FALSE");
                 ensureColumn(conn, stmt, "accounts", "last_seen", "BIGINT");
                 ensureColumn(conn, stmt, "accounts", "normalized_name", "VARCHAR(16)");
+                ensureColumn(conn, stmt, "accounts", "version", "BIGINT NOT NULL DEFAULT 0");
                 ensureColumn(conn, stmt, "account_balances", "normalized_currency_id", "VARCHAR(32)");
                 if (!indexExists(conn, "accounts", "ux_accounts_normalized_name")) {
                     stmt.executeUpdate("UPDATE accounts SET normalized_name=LOWER(TRIM(name)) "
@@ -424,7 +445,8 @@ public class JdbcAccountRepository implements AccountRepository {
                                 rs.getLong("account_created_at"),
                                 rs.getLong("account_updated_at"),
                                 rs.getBoolean("account_frozen"),
-                                rs.getBoolean("account_system"));
+                                rs.getBoolean("account_system"),
+                                rs.getLong("account_version"));
                     }
 
                     String rawCurrencyId = rs.getString("balance_currency_id");
@@ -465,6 +487,7 @@ public class JdbcAccountRepository implements AccountRepository {
                 id, account.name(), defaultCurrencyId, balances, account.createdAt(), account.updatedAt(),
                 account.systemAccount());
         record.setFrozen(account.frozen());
+        record.markPersisted(account.version());
         record.clearDirty();
         return record;
     }
@@ -488,7 +511,8 @@ public class JdbcAccountRepository implements AccountRepository {
     private Optional<AccountRecord> loadPointAccount(String predicate, String value) throws SQLException {
         String sql = "SELECT a.id AS account_id,a.name AS account_name,"
                 + "a.created_at AS account_created_at,a.updated_at AS account_updated_at,"
-                + "a.frozen AS account_frozen,a.is_system AS account_system,b.currency_id AS balance_currency_id,"
+                + "a.frozen AS account_frozen,a.is_system AS account_system,a.version AS account_version,"
+                + "b.currency_id AS balance_currency_id,"
                 + "b.balance AS balance_value,b.updated_at AS balance_updated_at "
                 + "FROM accounts a LEFT JOIN account_balances b ON b.account_id=a.id "
                 + "WHERE " + predicate + " ORDER BY b.currency_id";
@@ -503,7 +527,8 @@ public class JdbcAccountRepository implements AccountRepository {
                         rs.getLong("account_created_at"),
                         rs.getLong("account_updated_at"),
                         rs.getBoolean("account_frozen"),
-                        rs.getBoolean("account_system"));
+                        rs.getBoolean("account_system"),
+                        rs.getLong("account_version"));
                 Map<String, PersistedBalanceRow> balances = new LinkedHashMap<>();
                 do {
                     addPersistedBalance(rs, balances);
@@ -623,10 +648,11 @@ public class JdbcAccountRepository implements AccountRepository {
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try (PreparedStatement accountPs = conn.prepareStatement(
-                    "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system) VALUES(?,?,?,?,?,?,?,?)");
+                    "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system,version) VALUES(?,?,?,?,?,?,?,?,?)");
                  PreparedStatement balancePs = conn.prepareStatement(
                     "INSERT INTO account_balances(account_id,currency_id,normalized_currency_id,balance,updated_at) VALUES(?,?,?,?,?)")) {
                 bindAccount(accountPs, record);
+                accountPs.setLong(9, record.getVersion());
                 accountPs.executeUpdate();
                 for (Map.Entry<String, BigDecimal> entry : record.getBalancesSnapshot().entrySet()) {
                     balancePs.setString(1, record.getId().toString());
@@ -847,6 +873,716 @@ public class JdbcAccountRepository implements AccountRepository {
                 conn.setAutoCommit(true);
             }
         }
+    }
+
+    @Override
+    public OptimisticBatchResult upsertBatchOptimistic(Collection<AccountRecord> records) throws SQLException {
+        if (records.isEmpty()) {
+            return new OptimisticBatchResult(Map.of(), Set.of());
+        }
+        List<AccountRecord> ordered = new ArrayList<>(records);
+        ordered.sort(Comparator.comparing(AccountRecord::getId));
+        return withTransactionRetry(conn -> {
+            Map<UUID, Long> committedVersions = new LinkedHashMap<>();
+            Set<UUID> conflictedIds = new LinkedHashSet<>();
+            try (PreparedStatement updatePs = conn.prepareStatement(
+                    "UPDATE accounts SET name=?,normalized_name=?,balance=?,updated_at=?,frozen=?,is_system=?,version=version+1 "
+                            + "WHERE id=? AND version=?");
+                 PreparedStatement checkExistsPs = conn.prepareStatement(
+                         "SELECT version FROM accounts WHERE id=?");
+                 PreparedStatement insertPs = conn.prepareStatement(
+                         "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system,version) "
+                                 + "VALUES(?,?,?,?,?,?,?,?,?)");
+                 PreparedStatement deleteBalancesPs = conn.prepareStatement(
+                         "DELETE FROM account_balances WHERE account_id=?");
+                 PreparedStatement insertBalancePs = conn.prepareStatement(
+                         "INSERT INTO account_balances(account_id,currency_id,normalized_currency_id,balance,updated_at) "
+                                 + "VALUES(?,?,?,?,?)")) {
+                for (AccountRecord r : ordered) {
+                    updatePs.setString(1, r.getLastKnownName());
+                    updatePs.setString(2, normalizeAccountName(r.getLastKnownName()));
+                    updatePs.setBigDecimal(3, r.getBalance());
+                    updatePs.setLong(4, r.getUpdatedAt());
+                    updatePs.setBoolean(5, r.isFrozen());
+                    updatePs.setBoolean(6, r.isSystemAccount());
+                    updatePs.setString(7, r.getId().toString());
+                    updatePs.setLong(8, r.getVersion());
+                    int updated = updatePs.executeUpdate();
+                    long nextVersion;
+                    if (updated > 0) {
+                        nextVersion = r.getVersion() + 1L;
+                    } else {
+                        checkExistsPs.setString(1, r.getId().toString());
+                        boolean exists;
+                        try (ResultSet rs = checkExistsPs.executeQuery()) {
+                            exists = rs.next();
+                        }
+                        if (exists || r.isPersisted()) {
+                            conflictedIds.add(r.getId());
+                            continue;
+                        }
+                        bindAccount(insertPs, r);
+                        insertPs.setLong(9, r.getVersion());
+                        insertPs.executeUpdate();
+                        nextVersion = r.getVersion();
+                    }
+                    deleteBalancesPs.setString(1, r.getId().toString());
+                    deleteBalancesPs.executeUpdate();
+                    for (Map.Entry<String, BigDecimal> balanceEntry : r.getBalancesSnapshot().entrySet()) {
+                        insertBalancePs.setString(1, r.getId().toString());
+                        insertBalancePs.setString(2, balanceEntry.getKey());
+                        insertBalancePs.setString(3, normalizeCurrencyLookupKey(balanceEntry.getKey()));
+                        insertBalancePs.setBigDecimal(4, balanceEntry.getValue());
+                        insertBalancePs.setLong(5, r.getUpdatedAt());
+                        insertBalancePs.addBatch();
+                    }
+                    insertBalancePs.executeBatch();
+                    committedVersions.put(r.getId(), nextVersion);
+                }
+            }
+            return new OptimisticBatchResult(Map.copyOf(committedVersions), Set.copyOf(conflictedIds));
+        });
+    }
+
+    @Override
+    public BalanceMutationResult executeBalanceMutation(BalanceMutationRequest request) throws SQLException {
+        String normalizedCurrency = normalizeCurrencyLookupKey(request.currencyId());
+        return withTransactionRetry(conn -> {
+            Map<UUID, LockedAccount> locked = lockAccounts(conn, List.of(request.accountId()));
+            LockedAccount account = locked.get(request.accountId());
+            if (account == null) {
+                return new BalanceMutationResult(Status.ACCOUNT_NOT_FOUND, request.amount(),
+                        BigDecimal.ZERO, BigDecimal.ZERO, 0L, 0L);
+            }
+            if (account.frozen()) {
+                BigDecimal current = loadBalanceForUpdate(conn, request.accountId(), normalizedCurrency).balance();
+                return new BalanceMutationResult(Status.FROZEN, request.amount(), current, current,
+                        account.version(), account.updatedAt());
+            }
+            LockedBalance currentBalance = loadBalanceForUpdate(conn, request.accountId(), normalizedCurrency);
+            BigDecimal before = currentBalance.balance();
+            BigDecimal after = switch (request.kind()) {
+                case DEPOSIT -> before.add(request.amount());
+                case WITHDRAW -> before.subtract(request.amount());
+                case SET, RESET -> request.amount();
+            };
+            if (request.kind() == BalanceMutationKind.WITHDRAW && before.compareTo(request.amount()) < 0) {
+                return new BalanceMutationResult(Status.INSUFFICIENT_FUNDS, request.amount(), before, before,
+                        account.version(), account.updatedAt());
+            }
+            if ((request.kind() == BalanceMutationKind.DEPOSIT || request.kind() == BalanceMutationKind.SET)
+                    && exceedsLimit(after, request.maxBalance())) {
+                return new BalanceMutationResult(Status.BALANCE_LIMIT, request.amount(), before, before,
+                        account.version(), account.updatedAt());
+            }
+            long now = request.timestampMs();
+            long nextVersion = account.version() + 1L;
+            upsertSingleCurrencyBalance(conn, request.accountId(), request.currencyId(), currentBalance.storedCurrencyId(),
+                    after, now);
+            updateAccountAfterMutation(conn, request.accountId(), request.currencyId(), after, now, nextVersion);
+            insertTransactionOnConnection(conn, new TransactionEntry(
+                    request.transactionType(), null, request.accountId(), request.amount(), before, after,
+                    now, request.source(), null, request.currencyId()));
+            return new BalanceMutationResult(Status.SUCCESS, request.amount(), before, after, nextVersion, now);
+        });
+    }
+
+    @Override
+    public CurrencyConversionResult executeCurrencyConversion(CurrencyConversionRequest request) throws SQLException {
+        String normalizedFrom = normalizeCurrencyLookupKey(request.fromCurrencyId());
+        String normalizedTo = normalizeCurrencyLookupKey(request.toCurrencyId());
+        return withTransactionRetry(conn -> {
+            Map<UUID, LockedAccount> locked = lockAccounts(conn, List.of(request.accountId()));
+            LockedAccount account = locked.get(request.accountId());
+            if (account == null) {
+                return new CurrencyConversionResult(Status.ACCOUNT_NOT_FOUND,
+                        BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, 0L, 0L);
+            }
+            if (account.frozen()) {
+                return new CurrencyConversionResult(Status.FROZEN,
+                        BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                        account.version(), account.updatedAt());
+            }
+            LockedBalance fromBalance = loadBalanceForUpdate(conn, request.accountId(), normalizedFrom);
+            LockedBalance toBalance = loadBalanceForUpdate(conn, request.accountId(), normalizedTo);
+            BigDecimal fromBefore = fromBalance.balance();
+            BigDecimal toBefore = toBalance.balance();
+            if (fromBefore.compareTo(request.debited()) < 0) {
+                return new CurrencyConversionResult(Status.INSUFFICIENT_FUNDS,
+                        fromBefore, fromBefore, toBefore, toBefore, account.version(), account.updatedAt());
+            }
+            BigDecimal toAfter = toBefore.add(request.credited());
+            if (exceedsLimit(toAfter, request.toMaxBalance())) {
+                return new CurrencyConversionResult(Status.BALANCE_LIMIT,
+                        fromBefore, fromBefore, toBefore, toBefore, account.version(), account.updatedAt());
+            }
+            BigDecimal fromAfter = fromBefore.subtract(request.debited());
+            long now = request.timestampMs();
+            long nextVersion = account.version() + 1L;
+            upsertSingleCurrencyBalance(conn, request.accountId(), request.fromCurrencyId(),
+                    fromBalance.storedCurrencyId(), fromAfter, now);
+            upsertSingleCurrencyBalance(conn, request.accountId(), request.toCurrencyId(),
+                    toBalance.storedCurrencyId(), toAfter, now);
+            BigDecimal primaryAfter = isDefaultCurrency(request.fromCurrencyId())
+                    ? fromAfter
+                    : isDefaultCurrency(request.toCurrencyId()) ? toAfter : null;
+            updateAccountVersionAndOptionalPrimaryBalance(conn, request.accountId(), primaryAfter, now, nextVersion);
+            insertTransactionOnConnection(conn, new TransactionEntry(
+                    TransactionType.EXCHANGE_OUT, null, request.accountId(), request.debited(),
+                    fromBefore, fromAfter, now, null, "to " + request.toCurrencyId(), request.fromCurrencyId()));
+            insertTransactionOnConnection(conn, new TransactionEntry(
+                    TransactionType.EXCHANGE_IN, null, request.accountId(), request.credited(),
+                    toBefore, toAfter, now, null, "from " + request.fromCurrencyId(), request.toCurrencyId()));
+            return new CurrencyConversionResult(Status.SUCCESS,
+                    fromBefore, fromAfter, toBefore, toAfter, nextVersion, now);
+        });
+    }
+
+    @Override
+    public DirectTransferOutcome executeDirectTransfer(DirectTransferRequest request) throws SQLException {
+        String normalizedCurrency = normalizeCurrencyLookupKey(request.currencyId());
+        return withTransactionRetry(conn -> {
+            Map<UUID, LockedAccount> locked = lockAccounts(conn, List.of(request.fromId(), request.toId()));
+            LockedAccount from = locked.get(request.fromId());
+            LockedAccount to = locked.get(request.toId());
+            if (from == null || to == null) {
+                return new DirectTransferOutcome(Status.ACCOUNT_NOT_FOUND,
+                        BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, 0L, 0L, 0L);
+            }
+            if (from.frozen() || to.frozen()) {
+                return new DirectTransferOutcome(Status.FROZEN,
+                        BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                        from.version(), to.version(), 0L);
+            }
+            LockedBalance fromBalance = loadBalanceForUpdate(conn, request.fromId(), normalizedCurrency);
+            LockedBalance toBalance = loadBalanceForUpdate(conn, request.toId(), normalizedCurrency);
+            BigDecimal fromBefore = fromBalance.balance();
+            BigDecimal toBefore = toBalance.balance();
+            if (fromBefore.compareTo(request.amount()) < 0) {
+                return new DirectTransferOutcome(Status.INSUFFICIENT_FUNDS,
+                        fromBefore, fromBefore, toBefore, toBefore, from.version(), to.version(), 0L);
+            }
+            BigDecimal toAfter = toBefore.add(request.amount());
+            if (exceedsLimit(toAfter, request.toMaxBalance())) {
+                return new DirectTransferOutcome(Status.BALANCE_LIMIT,
+                        fromBefore, fromBefore, toBefore, toBefore, from.version(), to.version(), 0L);
+            }
+            BigDecimal fromAfter = fromBefore.subtract(request.amount());
+            long now = request.timestampMs();
+            long fromNextVersion = from.version() + 1L;
+            long toNextVersion = to.version() + 1L;
+            upsertSingleCurrencyBalance(conn, request.fromId(), request.currencyId(),
+                    fromBalance.storedCurrencyId(), fromAfter, now);
+            upsertSingleCurrencyBalance(conn, request.toId(), request.currencyId(),
+                    toBalance.storedCurrencyId(), toAfter, now);
+            updateAccountAfterMutation(conn, request.fromId(), request.currencyId(), fromAfter, now, fromNextVersion);
+            updateAccountAfterMutation(conn, request.toId(), request.currencyId(), toAfter, now, toNextVersion);
+            insertTransactionOnConnection(conn, new TransactionEntry(
+                    TransactionType.PAY_SENT, request.toId(), request.fromId(), request.amount(),
+                    fromBefore, fromAfter, now, null, null, request.currencyId()));
+            insertTransactionOnConnection(conn, new TransactionEntry(
+                    TransactionType.PAY_RECEIVED, request.fromId(), request.toId(), request.amount(),
+                    toBefore, toAfter, now, null, null, request.currencyId()));
+            return new DirectTransferOutcome(Status.SUCCESS,
+                    fromBefore, fromAfter, toBefore, toAfter, fromNextVersion, toNextVersion, now);
+        });
+    }
+
+    @Override
+    public PayOutcome executePay(PayRequest request) throws SQLException {
+        String normalizedCurrency = normalizeCurrencyLookupKey(request.currencyId());
+        return withTransactionRetry(conn -> {
+            // Lock only {from, to} up front; Server-Treasury uses a tail-end delta UPDATE
+            // inside a Savepoint so player validation never waits on the shared treasury row.
+            Map<UUID, LockedAccount> locked = lockAccounts(conn, List.of(request.fromId(), request.toId()));
+            LockedAccount from = locked.get(request.fromId());
+            LockedAccount to = locked.get(request.toId());
+            if (from == null || to == null) {
+                return new PayOutcome(Status.ACCOUNT_NOT_FOUND,
+                        BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                        0L, 0L, false, null, null, 0L, 0L);
+            }
+            if (from.frozen() || to.frozen()) {
+                return new PayOutcome(Status.FROZEN,
+                        BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                        from.version(), to.version(), false, null, null, 0L, 0L);
+            }
+            LockedBalance fromBalance = loadBalanceForUpdate(conn, request.fromId(), normalizedCurrency);
+            LockedBalance toBalance = loadBalanceForUpdate(conn, request.toId(), normalizedCurrency);
+            BigDecimal fromBefore = fromBalance.balance();
+            BigDecimal toBefore = toBalance.balance();
+            if (fromBefore.compareTo(request.amount()) < 0) {
+                return new PayOutcome(Status.INSUFFICIENT_FUNDS,
+                        fromBefore, fromBefore, toBefore, toBefore,
+                        from.version(), to.version(), false, null, null, 0L, 0L);
+            }
+            BigDecimal toAfter = toBefore.add(request.received());
+            if (exceedsLimit(toAfter, request.maxBalance())) {
+                return new PayOutcome(Status.BALANCE_LIMIT,
+                        fromBefore, fromBefore, toBefore, toBefore,
+                        from.version(), to.version(), false, null, null, 0L, 0L);
+            }
+            BigDecimal fromAfter = fromBefore.subtract(request.amount());
+            long now = request.timestampMs();
+            long fromNextVersion = from.version() + 1L;
+            long toNextVersion = to.version() + 1L;
+            upsertSingleCurrencyBalance(conn, request.fromId(), request.currencyId(),
+                    fromBalance.storedCurrencyId(), fromAfter, now);
+            upsertSingleCurrencyBalance(conn, request.toId(), request.currencyId(),
+                    toBalance.storedCurrencyId(), toAfter, now);
+            updateAccountAfterMutation(conn, request.fromId(), request.currencyId(), fromAfter, now, fromNextVersion);
+            updateAccountAfterMutation(conn, request.toId(), request.currencyId(), toAfter, now, toNextVersion);
+            insertTransactionOnConnection(conn, new TransactionEntry(
+                    TransactionType.PAY_SENT, request.toId(), request.fromId(), request.amount(),
+                    fromBefore, fromAfter, now, null, null, request.currencyId()));
+            insertTransactionOnConnection(conn, new TransactionEntry(
+                    TransactionType.PAY_RECEIVED, request.fromId(), request.toId(), request.received(),
+                    toBefore, toAfter, now, null, null, request.currencyId()));
+
+            TreasuryCreditResult treasury = null;
+            if (request.treasuryId() != null && request.tax().signum() > 0) {
+                treasury = creditTreasuryDelta(conn, request.treasuryId(), request.fromId(),
+                        request.currencyId(), normalizedCurrency, request.tax(), request.maxBalance(), now);
+            }
+            boolean treasuryCredited = treasury != null && treasury.credited();
+            return new PayOutcome(Status.SUCCESS,
+                    fromBefore, fromAfter, toBefore, toAfter,
+                    fromNextVersion, toNextVersion,
+                    treasuryCredited,
+                    treasuryCredited ? treasury.before() : null,
+                    treasuryCredited ? treasury.after() : null,
+                    treasuryCredited ? treasury.newVersion() : 0L,
+                    now);
+        });
+    }
+
+    @Override
+    public AccountStateOutcome executeSetFrozen(UUID accountId, boolean frozen, long timestampMs) throws SQLException {
+        return withTransactionRetry(conn -> {
+            Map<UUID, LockedAccount> locked = lockAccounts(conn, List.of(accountId));
+            LockedAccount account = locked.get(accountId);
+            if (account == null) {
+                return new AccountStateOutcome(Status.ACCOUNT_NOT_FOUND, 0L, 0L);
+            }
+            if (account.systemAccount()) {
+                return new AccountStateOutcome(Status.PROTECTED, account.version(), account.updatedAt());
+            }
+            long nextVersion = account.version() + 1L;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE accounts SET frozen=?, updated_at=?, version=? WHERE id=?")) {
+                ps.setBoolean(1, frozen);
+                ps.setLong(2, timestampMs);
+                ps.setLong(3, nextVersion);
+                ps.setString(4, accountId.toString());
+                ps.executeUpdate();
+            }
+            return new AccountStateOutcome(Status.SUCCESS, nextVersion, timestampMs);
+        });
+    }
+
+    @Override
+    public AccountStateOutcome executeRename(UUID accountId, String newName, boolean allowSystemAccount,
+                                             long timestampMs) throws SQLException {
+        String normalizedNewName = normalizeAccountName(newName);
+        return withTransactionRetry(conn -> {
+            Map<UUID, LockedAccount> locked = lockAccounts(conn, List.of(accountId));
+            LockedAccount account = locked.get(accountId);
+            if (account == null) {
+                return new AccountStateOutcome(Status.ACCOUNT_NOT_FOUND, 0L, 0L);
+            }
+            if (account.systemAccount() && !allowSystemAccount) {
+                return new AccountStateOutcome(Status.PROTECTED, account.version(), account.updatedAt());
+            }
+            if (account.name().equals(newName)) {
+                return new AccountStateOutcome(Status.UNCHANGED, account.version(), account.updatedAt());
+            }
+            try (PreparedStatement checkPs = conn.prepareStatement(
+                    "SELECT id FROM accounts WHERE normalized_name=? AND id<>?")) {
+                checkPs.setString(1, normalizedNewName);
+                checkPs.setString(2, accountId.toString());
+                try (ResultSet rs = checkPs.executeQuery()) {
+                    if (rs.next()) {
+                        return new AccountStateOutcome(Status.NAME_IN_USE, account.version(), account.updatedAt());
+                    }
+                }
+            }
+            long nextVersion = account.version() + 1L;
+            try (PreparedStatement updatePs = conn.prepareStatement(
+                    "UPDATE accounts SET name=?, normalized_name=?, updated_at=?, version=? WHERE id=?")) {
+                updatePs.setString(1, newName);
+                updatePs.setString(2, normalizedNewName);
+                updatePs.setLong(3, timestampMs);
+                updatePs.setLong(4, nextVersion);
+                updatePs.setString(5, accountId.toString());
+                updatePs.executeUpdate();
+            } catch (SQLException e) {
+                if (isConstraintViolation(e)) {
+                    return new AccountStateOutcome(Status.NAME_IN_USE, account.version(), account.updatedAt());
+                }
+                throw e;
+            }
+            return new AccountStateOutcome(Status.SUCCESS, nextVersion, timestampMs);
+        });
+    }
+
+    @Override
+    public AccountStateOutcome executeDelete(UUID accountId, boolean allowSystemAccount) throws SQLException {
+        return withTransactionRetry(conn -> {
+            Map<UUID, LockedAccount> locked = lockAccounts(conn, List.of(accountId));
+            LockedAccount account = locked.get(accountId);
+            if (account == null) {
+                return new AccountStateOutcome(Status.ACCOUNT_NOT_FOUND, 0L, 0L);
+            }
+            if (account.systemAccount() && !allowSystemAccount) {
+                return new AccountStateOutcome(Status.PROTECTED, account.version(), account.updatedAt());
+            }
+            try (PreparedStatement deleteTx = conn.prepareStatement("DELETE FROM transactions WHERE target_id=?");
+                 PreparedStatement deleteBal = conn.prepareStatement("DELETE FROM account_balances WHERE account_id=?");
+                 PreparedStatement deleteAcc = conn.prepareStatement("DELETE FROM accounts WHERE id=?")) {
+                deleteTx.setString(1, accountId.toString());
+                deleteTx.executeUpdate();
+                deleteBal.setString(1, accountId.toString());
+                deleteBal.executeUpdate();
+                deleteAcc.setString(1, accountId.toString());
+                deleteAcc.executeUpdate();
+            }
+            return new AccountStateOutcome(Status.SUCCESS, account.version(), account.updatedAt());
+        });
+    }
+
+    @FunctionalInterface
+    private interface SqlWork<T> {
+        T run(Connection conn) throws SQLException;
+    }
+
+    private <T> T withTransactionRetry(SqlWork<T> work) throws SQLException {
+        SQLException lastDeadlock = null;
+        for (int attempt = 0; attempt <= MAX_TX_RETRIES; attempt++) {
+            try (Connection conn = dataSource.getConnection()) {
+                conn.setAutoCommit(false);
+                try {
+                    T result = work.run(conn);
+                    conn.commit();
+                    return result;
+                } catch (SQLException e) {
+                    try {
+                        conn.rollback();
+                    } catch (SQLException rollbackError) {
+                        e.addSuppressed(rollbackError);
+                    }
+                    if (isRetryableDeadlock(e) && attempt < MAX_TX_RETRIES) {
+                        lastDeadlock = e;
+                        sleepBeforeRetry(attempt);
+                        continue;
+                    }
+                    throw e;
+                } finally {
+                    conn.setAutoCommit(true);
+                }
+            }
+        }
+        throw lastDeadlock != null ? lastDeadlock : new SQLException("Transaction retry exhausted");
+    }
+
+    static boolean isRetryableDeadlock(SQLException e) {
+        String state = e.getSQLState();
+        // Covers SQLState class 40 (e.g. 40001 serialization failure, 40P01 PostgreSQL deadlock_detected)
+        // plus MySQL/MariaDB vendor deadlock error 1213.
+        return (state != null && state.startsWith("40")) || e.getErrorCode() == 1213;
+    }
+
+    private static void sleepBeforeRetry(int attempt) {
+        long delayMs = (10L << attempt) + ThreadLocalRandom.current().nextLong(1, 20);
+        try {
+            Thread.sleep(delayMs);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private Map<UUID, LockedAccount> lockAccounts(Connection conn, List<UUID> rawIds) throws SQLException {
+        List<UUID> sortedIds = rawIds.stream()
+                .distinct()
+                .sorted(Comparator.comparing(UUID::toString))
+                .toList();
+        if (sortedIds.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(sortedIds.size(), "?"));
+        String sql = "SELECT id,name,updated_at,frozen,is_system,version FROM accounts WHERE id IN ("
+                + placeholders + ") ORDER BY id"
+                + (dialect.supportsSelectForUpdate() ? " FOR UPDATE" : "");
+        Map<UUID, LockedAccount> result = new HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int i = 0; i < sortedIds.size(); i++) {
+                ps.setString(i + 1, sortedIds.get(i).toString());
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    UUID id = UUID.fromString(rs.getString("id"));
+                    result.put(id, new LockedAccount(
+                            id,
+                            rs.getString("name"),
+                            rs.getLong("updated_at"),
+                            rs.getBoolean("frozen"),
+                            rs.getBoolean("is_system"),
+                            rs.getLong("version")));
+                }
+            }
+        }
+        return result;
+    }
+
+    private LockedBalance loadBalanceForUpdate(Connection conn, UUID accountId,
+                                               String normalizedCurrencyId) throws SQLException {
+        String sql = "SELECT currency_id,balance,updated_at FROM account_balances "
+                + "WHERE account_id=? AND normalized_currency_id=? ORDER BY updated_at DESC,currency_id"
+                + (dialect.supportsSelectForUpdate() ? " FOR UPDATE" : "");
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, accountId.toString());
+            ps.setString(2, normalizedCurrencyId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return new LockedBalance(null, BigDecimal.ZERO);
+                }
+                BigDecimal balance = rs.getBigDecimal("balance");
+                return new LockedBalance(rs.getString("currency_id"), balance != null ? balance : BigDecimal.ZERO);
+            }
+        }
+    }
+
+    private void upsertSingleCurrencyBalance(Connection conn, UUID accountId, String canonicalCurrencyId,
+                                             @Nullable String existingStoredCurrencyId,
+                                             BigDecimal balance, long updatedAt) throws SQLException {
+        String normalizedCurrency = normalizeCurrencyLookupKey(canonicalCurrencyId);
+        if (existingStoredCurrencyId == null) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO account_balances(account_id,currency_id,normalized_currency_id,balance,updated_at) VALUES(?,?,?,?,?)")) {
+                ps.setString(1, accountId.toString());
+                ps.setString(2, canonicalCurrencyId);
+                ps.setString(3, normalizedCurrency);
+                ps.setBigDecimal(4, balance);
+                ps.setLong(5, updatedAt);
+                ps.executeUpdate();
+            }
+            return;
+        }
+        if (existingStoredCurrencyId.equals(canonicalCurrencyId)) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE account_balances SET balance=?,normalized_currency_id=?,updated_at=? WHERE account_id=? AND currency_id=?")) {
+                ps.setBigDecimal(1, balance);
+                ps.setString(2, normalizedCurrency);
+                ps.setLong(3, updatedAt);
+                ps.setString(4, accountId.toString());
+                ps.setString(5, canonicalCurrencyId);
+                ps.executeUpdate();
+            }
+            return;
+        }
+        // Replace legacy casing row with canonical currency_id.
+        try (PreparedStatement deletePs = conn.prepareStatement(
+                "DELETE FROM account_balances WHERE account_id=? AND currency_id=?");
+             PreparedStatement insertPs = conn.prepareStatement(
+                "INSERT INTO account_balances(account_id,currency_id,normalized_currency_id,balance,updated_at) VALUES(?,?,?,?,?)")) {
+            deletePs.setString(1, accountId.toString());
+            deletePs.setString(2, existingStoredCurrencyId);
+            deletePs.executeUpdate();
+            insertPs.setString(1, accountId.toString());
+            insertPs.setString(2, canonicalCurrencyId);
+            insertPs.setString(3, normalizedCurrency);
+            insertPs.setBigDecimal(4, balance);
+            insertPs.setLong(5, updatedAt);
+            insertPs.executeUpdate();
+        }
+    }
+
+    private void updateAccountAfterMutation(Connection conn, UUID accountId, String currencyId,
+                                            BigDecimal balance, long updatedAt, long nextVersion) throws SQLException {
+        BigDecimal primaryAfter = isDefaultCurrency(currencyId) ? balance : null;
+        updateAccountVersionAndOptionalPrimaryBalance(conn, accountId, primaryAfter, updatedAt, nextVersion);
+    }
+
+    private void updateAccountVersionAndOptionalPrimaryBalance(Connection conn, UUID accountId,
+                                                               @Nullable BigDecimal primaryBalance,
+                                                               long updatedAt, long nextVersion) throws SQLException {
+        if (primaryBalance != null) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE accounts SET balance=?,updated_at=?,version=? WHERE id=?")) {
+                ps.setBigDecimal(1, primaryBalance);
+                ps.setLong(2, updatedAt);
+                ps.setLong(3, nextVersion);
+                ps.setString(4, accountId.toString());
+                ps.executeUpdate();
+            }
+        } else {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE accounts SET updated_at=?,version=? WHERE id=?")) {
+                ps.setLong(1, updatedAt);
+                ps.setLong(2, nextVersion);
+                ps.setString(3, accountId.toString());
+                ps.executeUpdate();
+            }
+        }
+    }
+
+    private TreasuryCreditResult creditTreasuryDelta(Connection conn, UUID treasuryId, UUID payerId,
+                                                     String canonicalCurrencyId, String normalizedCurrency,
+                                                     BigDecimal tax, @Nullable BigDecimal maxBalance,
+                                                     long now) throws SQLException {
+        Savepoint sp = conn.setSavepoint("treasury_tax");
+        // Acquire the X-lock directly on accounts (avoiding S->X lock upgrade deadlocks).
+        int bumped;
+        try (PreparedStatement bumpPs = conn.prepareStatement(
+                "UPDATE accounts SET version=version+1,updated_at=? WHERE id=? AND frozen=FALSE")) {
+            bumpPs.setLong(1, now);
+            bumpPs.setString(2, treasuryId.toString());
+            bumped = bumpPs.executeUpdate();
+        }
+        if (bumped == 0) {
+            conn.rollback(sp);
+            releaseSavepointQuietly(conn, sp);
+            return TreasuryCreditResult.NOT_CREDITED;
+        }
+
+        BigDecimal effectiveCap = maxBalance != null && maxBalance.compareTo(MAX_DECIMAL_VALUE) < 0
+                ? maxBalance
+                : MAX_DECIMAL_VALUE;
+        BigDecimal treasuryAfter;
+        if (dialect == DatabaseDialect.SQLITE) {
+            // Compute in BigDecimal for SQLite so huge DECIMAL(30,8) caps avoid IEEE-754 rounding.
+            LockedBalance current = loadBalanceForUpdate(conn, treasuryId, normalizedCurrency);
+            BigDecimal candidate = current.balance().add(tax);
+            if (exceedsLimit(candidate, maxBalance)) {
+                conn.rollback(sp);
+                releaseSavepointQuietly(conn, sp);
+                return TreasuryCreditResult.NOT_CREDITED;
+            }
+            upsertSingleCurrencyBalance(conn, treasuryId, canonicalCurrencyId, current.storedCurrencyId(),
+                    candidate, now);
+            treasuryAfter = candidate;
+        } else {
+            int updated;
+            try (PreparedStatement deltaPs = conn.prepareStatement(
+                    "UPDATE account_balances SET balance=balance+?,updated_at=? "
+                            + "WHERE account_id=? AND currency_id=? AND balance+?<=?")) {
+                deltaPs.setBigDecimal(1, tax);
+                deltaPs.setLong(2, now);
+                deltaPs.setString(3, treasuryId.toString());
+                deltaPs.setString(4, canonicalCurrencyId);
+                deltaPs.setBigDecimal(5, tax);
+                deltaPs.setBigDecimal(6, effectiveCap);
+                updated = deltaPs.executeUpdate();
+            }
+            if (updated == 0) {
+                LockedBalance current = loadBalanceForUpdate(conn, treasuryId, normalizedCurrency);
+                BigDecimal candidate = current.balance().add(tax);
+                if (exceedsLimit(candidate, maxBalance)) {
+                    conn.rollback(sp);
+                    releaseSavepointQuietly(conn, sp);
+                    return TreasuryCreditResult.NOT_CREDITED;
+                }
+                upsertSingleCurrencyBalance(conn, treasuryId, canonicalCurrencyId, current.storedCurrencyId(),
+                        candidate, now);
+                treasuryAfter = candidate;
+            } else {
+                try (PreparedStatement readPs = conn.prepareStatement(
+                        "SELECT balance FROM account_balances WHERE account_id=? AND currency_id=?")) {
+                    readPs.setString(1, treasuryId.toString());
+                    readPs.setString(2, canonicalCurrencyId);
+                    try (ResultSet rs = readPs.executeQuery()) {
+                        if (!rs.next()) {
+                            conn.rollback(sp);
+                            releaseSavepointQuietly(conn, sp);
+                            return TreasuryCreditResult.NOT_CREDITED;
+                        }
+                        treasuryAfter = rs.getBigDecimal(1);
+                    }
+                }
+            }
+        }
+
+        if (isDefaultCurrency(canonicalCurrencyId)) {
+            try (PreparedStatement syncPs = conn.prepareStatement("UPDATE accounts SET balance=? WHERE id=?")) {
+                syncPs.setBigDecimal(1, treasuryAfter);
+                syncPs.setString(2, treasuryId.toString());
+                syncPs.executeUpdate();
+            }
+        }
+        long newVersion;
+        try (PreparedStatement verPs = conn.prepareStatement("SELECT version FROM accounts WHERE id=?")) {
+            verPs.setString(1, treasuryId.toString());
+            try (ResultSet rs = verPs.executeQuery()) {
+                newVersion = rs.next() ? rs.getLong(1) : 0L;
+            }
+        }
+        BigDecimal treasuryBefore = treasuryAfter.subtract(tax);
+        insertTransactionOnConnection(conn, new TransactionEntry(
+                TransactionType.TAX, payerId, treasuryId, tax, treasuryBefore, treasuryAfter,
+                now, null, null, canonicalCurrencyId));
+        releaseSavepointQuietly(conn, sp);
+        return new TreasuryCreditResult(true, treasuryBefore, treasuryAfter, newVersion);
+    }
+
+    private static void releaseSavepointQuietly(Connection conn, Savepoint sp) {
+        try {
+            conn.releaseSavepoint(sp);
+        } catch (SQLException ignored) {
+            // Some JDBC drivers auto-release on commit/rollback.
+        }
+    }
+
+    private void insertTransactionOnConnection(Connection conn, TransactionEntry entry) throws SQLException {
+        long persistedTimestamp = resolvePersistedTimestamp(conn, entry.getTargetId(), entry.getTimestamp());
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO transactions(type,counterpart_id,target_id,amount,balance_before,balance_after,ts,source,note,currency_id) "
+                        + "VALUES(?,?,?,?,?,?,?,?,?,?)")) {
+            ps.setString(1, entry.getType().name());
+            if (entry.getCounterpartId() != null) {
+                ps.setString(2, entry.getCounterpartId().toString());
+            } else {
+                ps.setNull(2, Types.VARCHAR);
+            }
+            ps.setString(3, entry.getTargetId().toString());
+            ps.setBigDecimal(4, entry.getAmount());
+            ps.setBigDecimal(5, entry.getBalanceBefore());
+            ps.setBigDecimal(6, entry.getBalanceAfter());
+            ps.setLong(7, persistedTimestamp);
+            if (entry.getSource() != null) {
+                ps.setString(8, entry.getSource());
+            } else {
+                ps.setNull(8, Types.VARCHAR);
+            }
+            if (entry.getNote() != null) {
+                ps.setString(9, entry.getNote());
+            } else {
+                ps.setNull(9, Types.VARCHAR);
+            }
+            if (entry.getCurrencyId() != null) {
+                ps.setString(10, entry.getCurrencyId());
+            } else {
+                ps.setNull(10, Types.VARCHAR);
+            }
+            ps.executeUpdate();
+        }
+    }
+
+    private boolean isDefaultCurrency(String currencyId) {
+        return normalizeCurrencyLookupKey(currencyId).equals(normalizeCurrencyLookupKey(defaultCurrencyId));
+    }
+
+    private static boolean exceedsLimit(BigDecimal candidate, @Nullable BigDecimal maxBalance) {
+        return !AmountBounds.fitsColumn(candidate)
+                || (maxBalance != null && candidate.compareTo(maxBalance) > 0);
+    }
+
+    private record LockedAccount(
+            UUID id, String name, long updatedAt, boolean frozen, boolean systemAccount, long version) {}
+
+    private record LockedBalance(@Nullable String storedCurrencyId, BigDecimal balance) {}
+
+    private record TreasuryCreditResult(
+            boolean credited, @Nullable BigDecimal before, @Nullable BigDecimal after, long newVersion) {
+        static final TreasuryCreditResult NOT_CREDITED = new TreasuryCreditResult(false, null, null, 0L);
     }
 
     private static void bindAccount(PreparedStatement ps, AccountRecord record) throws SQLException {
@@ -1404,7 +2140,7 @@ public class JdbcAccountRepository implements AccountRepository {
     }
 
     private record PersistedAccountRow(
-            String name, long createdAt, long updatedAt, boolean frozen, boolean systemAccount) {}
+            String name, long createdAt, long updatedAt, boolean frozen, boolean systemAccount, long version) {}
 
     private record PersistedBalanceRow(String currencyId, BigDecimal balance, long updatedAt) {}
 

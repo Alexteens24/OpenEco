@@ -119,13 +119,15 @@ public class EcoCommand implements TabExecutor {
                 messages.send(sender, "eco-system-account-protected");
                 return true;
             }
-            if (service.deleteAccount(target.getId())) {
-                messages.send(sender, "eco-delete",
-                        Placeholder.unparsed("player", target.getLastKnownName()));
-            } else {
-                messages.send(sender, "eco-delete-failed",
-                        Placeholder.unparsed("player", target.getLastKnownName()));
-            }
+            runMutation(sender, () -> {
+                if (service.deleteAccount(target.getId())) {
+                    messages.send(sender, "eco-delete",
+                            Placeholder.unparsed("player", target.getLastKnownName()));
+                } else {
+                    messages.send(sender, "eco-delete-failed",
+                            Placeholder.unparsed("player", target.getLastKnownName()));
+                }
+            });
             return true;
         }
 
@@ -151,13 +153,15 @@ public class EcoCommand implements TabExecutor {
                 messages.send(sender, "eco-system-account-protected");
                 return true;
             }
-            if (service.freezeAccount(target.getId())) {
-                messages.send(sender, "eco-freeze",
-                        Placeholder.unparsed("player", target.getLastKnownName()));
-            } else {
-                messages.send(sender, "eco-freeze-failed",
-                        Placeholder.unparsed("player", target.getLastKnownName()));
-            }
+            runMutation(sender, () -> {
+                if (service.freezeAccount(target.getId())) {
+                    messages.send(sender, "eco-freeze",
+                            Placeholder.unparsed("player", target.getLastKnownName()));
+                } else {
+                    messages.send(sender, "eco-freeze-failed",
+                            Placeholder.unparsed("player", target.getLastKnownName()));
+                }
+            });
             return true;
         }
 
@@ -182,13 +186,15 @@ public class EcoCommand implements TabExecutor {
                 messages.send(sender, "eco-system-account-protected");
                 return true;
             }
-            if (service.unfreezeAccount(target.getId())) {
-                messages.send(sender, "eco-unfreeze",
-                        Placeholder.unparsed("player", target.getLastKnownName()));
-            } else {
-                messages.send(sender, "eco-unfreeze-failed",
-                        Placeholder.unparsed("player", target.getLastKnownName()));
-            }
+            runMutation(sender, () -> {
+                if (service.unfreezeAccount(target.getId())) {
+                    messages.send(sender, "eco-unfreeze",
+                            Placeholder.unparsed("player", target.getLastKnownName()));
+                } else {
+                    messages.send(sender, "eco-unfreeze-failed",
+                            Placeholder.unparsed("player", target.getLastKnownName()));
+                }
+            });
             return true;
         }
 
@@ -210,19 +216,22 @@ public class EcoCommand implements TabExecutor {
                 return true;
             }
             var target = optTarget.get();
-            var status = service.renameAccountDetailed(target.getId(), args[2]);
-            switch (status) {
-                case RENAMED, UNCHANGED -> messages.send(sender, "eco-rename",
-                        Placeholder.unparsed("old_name", target.getLastKnownName()),
-                        Placeholder.unparsed("new_name", args[2]));
-                case NAME_IN_USE -> messages.send(sender, "eco-rename-name-in-use",
-                        Placeholder.unparsed("new_name", args[2]));
-                case INVALID_NAME -> messages.send(sender, "eco-rename-invalid",
-                        Placeholder.unparsed("new_name", args[2]));
-                case PROTECTED -> messages.send(sender, "eco-system-account-protected");
-                default -> messages.send(sender, "eco-rename-failed",
-                        Placeholder.unparsed("player", target.getLastKnownName()));
-            }
+            String newName = args[2];
+            runMutation(sender, () -> {
+                var status = service.renameAccountDetailed(target.getId(), newName);
+                switch (status) {
+                    case RENAMED, UNCHANGED -> messages.send(sender, "eco-rename",
+                            Placeholder.unparsed("old_name", target.getLastKnownName()),
+                            Placeholder.unparsed("new_name", newName));
+                    case NAME_IN_USE -> messages.send(sender, "eco-rename-name-in-use",
+                            Placeholder.unparsed("new_name", newName));
+                    case INVALID_NAME -> messages.send(sender, "eco-rename-invalid",
+                            Placeholder.unparsed("new_name", newName));
+                    case PROTECTED -> messages.send(sender, "eco-system-account-protected");
+                    default -> messages.send(sender, "eco-rename-failed",
+                            Placeholder.unparsed("player", target.getLastKnownName()));
+                }
+            });
             return true;
         }
 
@@ -249,14 +258,16 @@ public class EcoCommand implements TabExecutor {
                 messages.send(sender, "unknown-currency");
                 return true;
             }
-            var res = service.reset(target.getId(), currencyId, adminSource(sender));
-            if (!res.transactionSuccess()) {
-                sendGenericOperationFailure(sender, res);
-                return true;
-            }
-            messages.send(sender, "eco-reset",
-                    Placeholder.unparsed("player", target.getLastKnownName()),
-                    Placeholder.unparsed("balance", service.format(res.balance(), currencyId)));
+            runMutation(sender, () -> {
+                var res = service.reset(target.getId(), currencyId, adminSource(sender));
+                if (!res.transactionSuccess()) {
+                    sendGenericOperationFailure(sender, res);
+                    return;
+                }
+                messages.send(sender, "eco-reset",
+                        Placeholder.unparsed("player", target.getLastKnownName()),
+                        Placeholder.unparsed("balance", service.format(res.balance(), currencyId)));
+            });
             return true;
         }
 
@@ -306,44 +317,61 @@ public class EcoCommand implements TabExecutor {
             return true;
         }
 
-        switch (sub) {
-            case "give" -> {
-                EconomyOperationResponse res = service.deposit(target.getId(), currencyId, amount,
-                        adminSource(sender));
-                if (!res.transactionSuccess()) {
-                    sendOperationFailure(sender, target.getLastKnownName(), currencyId, res, "eco-give-failed");
-                    return true;
+        runMutation(sender, () -> {
+            switch (sub) {
+                case "give" -> {
+                    EconomyOperationResponse res = service.deposit(target.getId(), currencyId, amount,
+                            adminSource(sender));
+                    if (!res.transactionSuccess()) {
+                        sendOperationFailure(sender, target.getLastKnownName(), currencyId, res, "eco-give-failed");
+                        return;
+                    }
+                    messages.send(sender, "eco-give",
+                            Placeholder.unparsed("amount", service.format(amount, currencyId)),
+                            Placeholder.unparsed("player", target.getLastKnownName()),
+                            Placeholder.unparsed("balance", service.format(res.balance(), currencyId)));
                 }
-                messages.send(sender, "eco-give",
-                        Placeholder.unparsed("amount", service.format(amount, currencyId)),
-                        Placeholder.unparsed("player", target.getLastKnownName()),
-                    Placeholder.unparsed("balance", service.format(res.balance(), currencyId)));
-            }
-            case "take" -> {
-                EconomyOperationResponse res = service.withdraw(target.getId(), currencyId, amount,
-                        adminSource(sender));
-                if (!res.transactionSuccess()) {
-                    sendOperationFailure(sender, target.getLastKnownName(), currencyId, res, "eco-take-failed");
-                    return true;
+                case "take" -> {
+                    EconomyOperationResponse res = service.withdraw(target.getId(), currencyId, amount,
+                            adminSource(sender));
+                    if (!res.transactionSuccess()) {
+                        sendOperationFailure(sender, target.getLastKnownName(), currencyId, res, "eco-take-failed");
+                        return;
+                    }
+                    messages.send(sender, "eco-take",
+                            Placeholder.unparsed("amount", service.format(amount, currencyId)),
+                            Placeholder.unparsed("player", target.getLastKnownName()),
+                            Placeholder.unparsed("balance", service.format(res.balance(), currencyId)));
                 }
-                messages.send(sender, "eco-take",
-                        Placeholder.unparsed("amount", service.format(amount, currencyId)),
-                        Placeholder.unparsed("player", target.getLastKnownName()),
-                        Placeholder.unparsed("balance", service.format(res.balance(), currencyId)));
-            }
-            case "set" -> {
-                EconomyOperationResponse res = service.set(target.getId(), currencyId, amount,
-                        adminSource(sender));
-                if (!res.transactionSuccess()) {
-                    sendOperationFailure(sender, target.getLastKnownName(), currencyId, res, "eco-set-failed");
-                    return true;
+                case "set" -> {
+                    EconomyOperationResponse res = service.set(target.getId(), currencyId, amount,
+                            adminSource(sender));
+                    if (!res.transactionSuccess()) {
+                        sendOperationFailure(sender, target.getLastKnownName(), currencyId, res, "eco-set-failed");
+                        return;
+                    }
+                    messages.send(sender, "eco-set",
+                            Placeholder.unparsed("player", target.getLastKnownName()),
+                            Placeholder.unparsed("balance", service.format(res.balance(), currencyId)));
                 }
-                messages.send(sender, "eco-set",
-                        Placeholder.unparsed("player", target.getLastKnownName()),
-                    Placeholder.unparsed("balance", service.format(res.balance(), currencyId)));
             }
-        }
+        });
         return true;
+    }
+
+    private void runMutation(CommandSender sender, Runnable action) {
+        if (plugin == null || !service.isDbAuthoritativeCrossServerEnabled() || !plugin.getServer().isPrimaryThread()) {
+            action.run();
+            return;
+        }
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            try {
+                action.run();
+            } catch (RuntimeException error) {
+                plugin.getLogger().warning("Async /eco mutation failed: " + error.getMessage());
+                messages.send(sender, "storage-error");
+            }
+        });
     }
 
     private void sendOperationFailure(CommandSender sender, String targetName, String currencyId,

@@ -160,6 +160,12 @@ public class PayCommand implements TabExecutor {
             return true;
         }
 
+        String finalCurrencyId = currencyId;
+        runMutation(payer, () -> executePay(payer, target, finalCurrencyId, amount));
+        return true;
+    }
+
+    private void executePay(Player payer, AccountRecord target, String currencyId, BigDecimal amount) {
         PayResult result = service.pay(payer.getUniqueId(), target.getId(), currencyId, amount);
         switch (result.getStatus()) {
             case UNKNOWN_CURRENCY    -> messages.send(payer, "unknown-currency");
@@ -195,7 +201,21 @@ public class PayCommand implements TabExecutor {
                 }
             }
         }
-        return true;
+    }
+
+    private void runMutation(CommandSender sender, Runnable action) {
+        if (plugin == null || !service.isDbAuthoritativeCrossServerEnabled() || !plugin.getServer().isPrimaryThread()) {
+            action.run();
+            return;
+        }
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            try {
+                action.run();
+            } catch (RuntimeException error) {
+                plugin.getLogger().warning("Async /pay failed: " + error.getMessage());
+                messages.send(sender, "storage-error");
+            }
+        });
     }
 
     private boolean consumeConfirmation(UUID payerId, UUID targetId, String currencyId, BigDecimal amount) {

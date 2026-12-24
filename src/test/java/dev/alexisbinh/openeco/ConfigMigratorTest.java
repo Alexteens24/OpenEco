@@ -267,10 +267,23 @@ class ConfigMigratorTest {
 
         YamlConfiguration upgraded = ConfigMigrator.rewrite(v1, loadBundledDefaultConfig());
 
-        assertEquals(2, upgraded.getInt("config-version"));
+        assertEquals(3, upgraded.getInt("config-version"));
         assertEquals(1000, upgraded.getInt("number-format.suffixes.k"));
         assertEquals(1, upgraded.getInt("number-format.short-decimal-digits"));
         assertFalse(upgraded.getBoolean("baltop.short-format"));
+        assertEquals("handoff", upgraded.getString("cross-server.write-mode"));
+    }
+
+    @Test
+    void upgradingFromConfigVersion2AddsCrossServerWriteModeDefault() {
+        YamlConfiguration v2 = loadBundledDefaultConfig();
+        v2.set("config-version", 2);
+        v2.set("cross-server.write-mode", null);
+
+        YamlConfiguration upgraded = ConfigMigrator.rewrite(v2, loadBundledDefaultConfig());
+
+        assertEquals(3, upgraded.getInt("config-version"));
+        assertEquals("handoff", upgraded.getString("cross-server.write-mode"));
     }
 
     private static YamlConfiguration loadBundledDefaultConfig() {

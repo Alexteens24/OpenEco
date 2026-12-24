@@ -24,6 +24,8 @@ import dev.alexisbinh.openeco.event.AccountRenameEvent;
 import dev.alexisbinh.openeco.event.AccountRenamedEvent;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.storage.AccountRepository;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.AccountStateOutcome;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.Status;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
@@ -59,6 +61,7 @@ final class AccountLifecycleManager {
     private final ConcurrentHashMap<UUID, Long> lastPayTime;
     private final Supplier<EconomyConfigSnapshot> configSupplier;
     private final BooleanSupplier lazyAccountModeSupplier;
+    private final BooleanSupplier dbAuthoritativeSupplier;
     private final Runnable leaderboardDirtyMarker;
     private final Function<UUID, Optional<AccountRecord>> accountLookup;
     private final Predicate<UUID> accountFlusher;
@@ -79,6 +82,29 @@ final class AccountLifecycleManager {
                             Runnable leaderboardDirtyMarker,
                             Function<UUID, Optional<AccountRecord>> accountLookup,
                             Predicate<UUID> accountFlusher) {
+        this(repository, accountRegistry, transactionHistoryService, eventDispatcher, log,
+                flushLock, persistenceLock, accountIdentityLock, accountIdentityVersion, accountLoader,
+                lastPayTime, configSupplier, lazyAccountModeSupplier, () -> false,
+                leaderboardDirtyMarker, accountLookup, accountFlusher);
+    }
+
+    AccountLifecycleManager(AccountRepository repository,
+                            AccountRegistry accountRegistry,
+                            TransactionHistoryService transactionHistoryService,
+                            EventDispatcher eventDispatcher,
+                            Logger log,
+                            Object flushLock,
+                            Object persistenceLock,
+                            Object accountIdentityLock,
+                            AtomicLong accountIdentityVersion,
+                            LazyAccountLoader accountLoader,
+                            ConcurrentHashMap<UUID, Long> lastPayTime,
+                            Supplier<EconomyConfigSnapshot> configSupplier,
+                            BooleanSupplier lazyAccountModeSupplier,
+                            BooleanSupplier dbAuthoritativeSupplier,
+                            Runnable leaderboardDirtyMarker,
+                            Function<UUID, Optional<AccountRecord>> accountLookup,
+                            Predicate<UUID> accountFlusher) {
         this.repository = repository;
         this.accountRegistry = accountRegistry;
         this.transactionHistoryService = transactionHistoryService;
@@ -92,6 +118,7 @@ final class AccountLifecycleManager {
         this.lastPayTime = lastPayTime;
         this.configSupplier = configSupplier;
         this.lazyAccountModeSupplier = lazyAccountModeSupplier;
+        this.dbAuthoritativeSupplier = dbAuthoritativeSupplier;
         this.leaderboardDirtyMarker = leaderboardDirtyMarker;
         this.accountLookup = accountLookup;
         this.accountFlusher = accountFlusher;
@@ -273,6 +300,39 @@ final class AccountLifecycleManager {
             return AccountService.RenameAccountStatus.CANCELLED;
         }
 
+        if (dbAuthoritativeSupplier.getAsBoolean()) {
+            long now = System.currentTimeMillis();
+            AccountStateOutcome outcome;
+            try {
+                outcome = repository.executeRename(id, validatedName, allowSystemAccount, now);
+            } catch (SQLException e) {
+                throw new OpenEcoApiException("Failed to rename account", e);
+            }
+            if (!outcome.isSuccess()) {
+                return switch (outcome.status()) {
+                    case ACCOUNT_NOT_FOUND -> AccountService.RenameAccountStatus.NOT_FOUND;
+                    case PROTECTED -> AccountService.RenameAccountStatus.PROTECTED;
+                    case UNCHANGED -> AccountService.RenameAccountStatus.UNCHANGED;
+                    case NAME_IN_USE -> AccountService.RenameAccountStatus.NAME_IN_USE;
+                    default -> AccountService.RenameAccountStatus.CANCELLED;
+                };
+            }
+            synchronized (persistenceLock) {
+                synchronized (accountIdentityLock) {
+                    AccountRecord live = accountRegistry.getLiveRecord(id);
+                    if (live != null && (!live.isPersisted() || outcome.newVersion() >= live.getVersion())) {
+                        accountRegistry.rename(live, validatedName);
+                        live.applyCommittedName(validatedName, outcome.newVersion(), outcome.updatedAt());
+                    }
+                    accountIdentityVersion.incrementAndGet();
+                    accountLoader.clearMissingName(AccountRegistry.normalizeName(validatedName));
+                    leaderboardDirtyMarker.run();
+                }
+            }
+            eventDispatcher.dispatchNotification(new AccountRenamedEvent(id, event.getOldName(), validatedName));
+            return AccountService.RenameAccountStatus.RENAMED;
+        }
+
         // flushLock serializes rename + clearDirty against flushDirty(), preserving
         // flushLock -> lifecycleLock -> persistenceLock order just like deleteAccountDetailed().
         synchronized (flushLock) {
@@ -356,6 +416,36 @@ final class AccountLifecycleManager {
         eventDispatcher.dispatch(event);
         if (event.isCancelled()) {
             return AccountService.DeleteAccountStatus.FAILED;
+        }
+
+        if (dbAuthoritativeSupplier.getAsBoolean()) {
+            AccountStateOutcome outcome;
+            try {
+                outcome = repository.executeDelete(id, allowSystemAccount);
+            } catch (SQLException e) {
+                log.severe("Failed to delete account " + id + ": " + e.getMessage());
+                return AccountService.DeleteAccountStatus.FAILED;
+            }
+            if (!outcome.isSuccess()) {
+                return switch (outcome.status()) {
+                    case ACCOUNT_NOT_FOUND -> AccountService.DeleteAccountStatus.NOT_FOUND;
+                    case PROTECTED -> AccountService.DeleteAccountStatus.PROTECTED;
+                    default -> AccountService.DeleteAccountStatus.FAILED;
+                };
+            }
+            synchronized (persistenceLock) {
+                synchronized (accountIdentityLock) {
+                    AccountRecord live = accountRegistry.getLiveRecord(id);
+                    if (live != null) {
+                        accountRegistry.remove(id, live);
+                    }
+                    lastPayTime.remove(id);
+                    accountIdentityVersion.incrementAndGet();
+                }
+                leaderboardDirtyMarker.run();
+            }
+            eventDispatcher.dispatchNotification(new AccountDeletedEvent(id, event.getPlayerName(), event.getBalance()));
+            return AccountService.DeleteAccountStatus.DELETED;
         }
 
         // flushLock serializes the destructive phase with autosave: without it, a flush that

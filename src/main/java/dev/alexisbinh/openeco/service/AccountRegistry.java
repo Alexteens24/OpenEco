@@ -279,6 +279,16 @@ final class AccountRegistry {
         return removed;
     }
 
+    boolean evictIfClean(UUID id) {
+        if (onlineAccounts.contains(id) || hasActiveLease(id)) return false;
+        AccountRecord record = accounts.get(id);
+        if (record == null) return false;
+        synchronized (record) {
+            if (record.isDirty() || onlineAccounts.contains(id) || hasActiveLease(id)) return false;
+            return remove(id, record);
+        }
+    }
+
     private void touch(UUID id) {
         lastAccessNanos.put(id, System.nanoTime());
     }

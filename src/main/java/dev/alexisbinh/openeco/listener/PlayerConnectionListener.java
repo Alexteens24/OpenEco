@@ -158,7 +158,12 @@ public class PlayerConnectionListener implements Listener {
         service.markAccountOffline(uuid);
         if (plugin != null) {
             if (service.isCrossServerEnabled() || service.isLazyAccountModeEnabled()) {
-                plugin.getServer().getAsyncScheduler().runNow(plugin, task -> service.flushAccount(uuid));
+                plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+                    boolean flushed = service.flushAccount(uuid);
+                    if (flushed && service.isCrossServerEnabled()) {
+                        service.evictAccountIfClean(uuid);
+                    }
+                });
             }
             long quitAt = System.currentTimeMillis();
             plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {

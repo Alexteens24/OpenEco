@@ -320,6 +320,17 @@ public class OpenEcoPlugin extends JavaPlugin {
             throw new IllegalArgumentException(
                     "persistence.autosave-interval-seconds must be greater than 0");
         }
+        String rawWriteMode = getConfig().getString("cross-server.write-mode", "handoff");
+        if (rawWriteMode != null && rawWriteMode.trim().equalsIgnoreCase("db-authoritative")) {
+            if (!getConfig().getBoolean("cross-server.enabled", false)) {
+                throw new IllegalArgumentException(
+                        "cross-server.write-mode=db-authoritative requires cross-server.enabled=true");
+            }
+            if (repository instanceof JdbcAccountRepository jdbc && jdbc.dialect().isLocal()) {
+                throw new IllegalArgumentException(
+                        "cross-server.write-mode=db-authoritative requires a remote database backend (mysql, mariadb, or postgresql)");
+            }
+        }
     }
 
     private void restartPruneTask() {

@@ -144,6 +144,8 @@ public class AccountService {
     private final CrossServerSyncCoordinator syncCoordinator;
     private volatile EconomyConfigSnapshot config;
     private volatile boolean crossServerEnabled;
+    private volatile CrossServerWriteMode crossServerWriteMode = CrossServerWriteMode.HANDOFF;
+    private boolean crossServerModeInitialized;
     private final AtomicBoolean leaderboardRefreshRunning = new AtomicBoolean();
     private final AtomicBoolean lazyLeaderboardDirty = new AtomicBoolean();
     private final AtomicLong accountIdentityVersion = new AtomicLong();
@@ -173,7 +175,8 @@ public class AccountService {
                 transactionHistoryService,
                 this.log,
                 flushLock,
-                persistenceLock);
+                persistenceLock,
+                this::isDbAuthoritativeCrossServerEnabled);
         this.lazyAccountLoader = new LazyAccountLoader(
                 repository,
                 accountRegistry,
@@ -195,7 +198,9 @@ public class AccountService {
                 this::logTransaction,
                 eventDispatcher,
                 this::markLeaderboardDirty,
-                lazyAccountLoader::acquireAccountLease);
+                lazyAccountLoader::acquireAccountLease,
+                repository,
+                this::isDbAuthoritativeCrossServerEnabled);
         this.lifecycleManager = new AccountLifecycleManager(
                 repository,
                 accountRegistry,
@@ -210,6 +215,7 @@ public class AccountService {
                 lastPayTime,
                 () -> this.config,
                 () -> this.lazyAccountMode,
+                this::isDbAuthoritativeCrossServerEnabled,
                 this::markAllLeaderboardsDirty,
                 this::getAccount,
                 this::flushAccount);
@@ -232,7 +238,6 @@ public class AccountService {
                 this::renameAccountDetailed,
                 this::pinAccount);
         readConfig(config);
-        this.crossServerEnabled = config.getBoolean("cross-server.enabled", false);
     }
 
     // ── Config ──────────────────────────────────────────────────────────────
@@ -255,12 +260,28 @@ public class AccountService {
                 "account-loading.lazy.cache.maximum-size must be greater than 0");
         if (requestedLazyMode && requestedCacheEnabled && expireMinutes <= 0) throw new IllegalArgumentException(
                 "account-loading.lazy.cache.expire-after-access-minutes must be greater than 0");
+        boolean requestedCrossServerEnabled = config.getBoolean("cross-server.enabled", false);
+        CrossServerWriteMode requestedWriteMode = CrossServerWriteMode.parse(
+                config.getString("cross-server.write-mode", "handoff"));
+        if (requestedWriteMode == CrossServerWriteMode.DB_AUTHORITATIVE && !requestedCrossServerEnabled) {
+            throw new IllegalArgumentException(
+                    "cross-server.write-mode=db-authoritative requires cross-server.enabled=true");
+        }
+        if (crossServerModeInitialized && requestedCrossServerEnabled != crossServerEnabled) {
+            throw new IllegalArgumentException("cross-server.enabled requires a server restart");
+        }
+        if (crossServerModeInitialized && requestedWriteMode != crossServerWriteMode) {
+            throw new IllegalArgumentException("cross-server.write-mode requires a server restart");
+        }
         if (accountLoadingModeInitialized && requestedLazyMode != lazyAccountMode) {
             throw new IllegalArgumentException("account-loading.mode requires a server restart");
         }
         if (accountLoadingModeInitialized && lazyAccountMode && requestedCacheEnabled != lazyCacheEnabled) {
             throw new IllegalArgumentException("account-loading.lazy.cache.enabled requires a server restart");
         }
+        this.crossServerEnabled = requestedCrossServerEnabled;
+        this.crossServerWriteMode = requestedWriteMode;
+        this.crossServerModeInitialized = true;
         this.lazyAccountMode = requestedLazyMode;
         this.lazyCacheEnabled = requestedCacheEnabled;
         this.accountLoadingModeInitialized = true;
@@ -276,6 +297,14 @@ public class AccountService {
 
     public boolean isCrossServerEnabled() {
         return crossServerEnabled;
+    }
+
+    public CrossServerWriteMode getCrossServerWriteMode() {
+        return crossServerWriteMode;
+    }
+
+    public boolean isDbAuthoritativeCrossServerEnabled() {
+        return crossServerEnabled && crossServerWriteMode == CrossServerWriteMode.DB_AUTHORITATIVE;
     }
 
     public boolean isLazyAccountModeEnabled() {
@@ -792,26 +821,38 @@ public class AccountService {
     // ── Account freeze ────────────────────────────────────────────────────────
 
     public boolean freezeAccount(UUID id) {
-        try (AccountLease lease = lazyAccountLoader.acquireAccountLease(id)) {
-            if (lease == null) return false;
-            AccountRecord record = lease.record();
-            synchronized (record) {
-                if (!accountRegistry.isLive(id, record)) return false;
-                if (record.isSystemAccount()) return false;
-                record.setFrozen(true);
-                return true;
-            }
-        }
+        return setFrozen(id, true);
     }
 
     public boolean unfreezeAccount(UUID id) {
+        return setFrozen(id, false);
+    }
+
+    private boolean setFrozen(UUID id, boolean frozen) {
+        if (isDbAuthoritativeCrossServerEnabled()) {
+            long now = System.currentTimeMillis();
+            dev.alexisbinh.openeco.storage.AtomicEconomyOperations.AccountStateOutcome outcome;
+            try {
+                outcome = repository.executeSetFrozen(id, frozen, now);
+            } catch (SQLException e) {
+                throw new OpenEcoApiException("Failed to update frozen state for " + id, e);
+            }
+            if (!outcome.isSuccess()) {
+                return false;
+            }
+            AccountRecord live = accountRegistry.getLiveRecord(id);
+            if (live != null) {
+                live.applyCommittedFrozen(frozen, outcome.newVersion(), outcome.updatedAt());
+            }
+            return true;
+        }
         try (AccountLease lease = lazyAccountLoader.acquireAccountLease(id)) {
             if (lease == null) return false;
             AccountRecord record = lease.record();
             synchronized (record) {
                 if (!accountRegistry.isLive(id, record)) return false;
                 if (record.isSystemAccount()) return false;
-                record.setFrozen(false);
+                record.setFrozen(frozen);
                 return true;
             }
         }
@@ -1024,6 +1065,10 @@ public class AccountService {
 
     public void markAccountOffline(UUID id) {
         accountRegistry.markOffline(id);
+    }
+
+    public boolean evictAccountIfClean(UUID id) {
+        return lazyAccountLoader.evictAccountIfClean(id);
     }
 
     public void maintainAccountCache() {

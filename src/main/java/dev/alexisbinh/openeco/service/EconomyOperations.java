@@ -18,6 +18,7 @@ package dev.alexisbinh.openeco.service;
 
 import dev.alexisbinh.openeco.api.BalanceCheckResult;
 import dev.alexisbinh.openeco.api.ExchangeResult;
+import dev.alexisbinh.openeco.api.OpenEcoApiException;
 import dev.alexisbinh.openeco.api.TransferCheckResult;
 import dev.alexisbinh.openeco.api.TransferPreviewResult;
 import dev.alexisbinh.openeco.event.BalanceChangeEvent;
@@ -30,14 +31,29 @@ import dev.alexisbinh.openeco.model.PayResult;
 import dev.alexisbinh.openeco.model.TransactionEntry;
 import dev.alexisbinh.openeco.model.TransactionType;
 import dev.alexisbinh.openeco.service.EconomyOperationResponse.FailureReason;
+import dev.alexisbinh.openeco.storage.AccountRepository;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.BalanceMutationKind;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.BalanceMutationRequest;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.BalanceMutationResult;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.CurrencyConversionRequest;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.CurrencyConversionResult;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.DirectTransferOutcome;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.DirectTransferRequest;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.PayOutcome;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.PayRequest;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.Status;
+import org.jetbrains.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -51,6 +67,8 @@ final class EconomyOperations {
     private final EventDispatcher eventDispatcher;
     private final Consumer<String> leaderboardDirtyMarker;
     private final Function<UUID, AccountLease> accountLoader;
+    private final @Nullable AccountRepository repository;
+    private final BooleanSupplier dbAuthoritativeSupplier;
 
     EconomyOperations(AccountRegistry accountRegistry,
                       Supplier<EconomyConfigSnapshot> configSupplier,
@@ -59,6 +77,19 @@ final class EconomyOperations {
                       EventDispatcher eventDispatcher,
                       Consumer<String> leaderboardDirtyMarker,
                       Function<UUID, AccountLease> accountLoader) {
+        this(accountRegistry, configSupplier, lastPayTime, transactionLogger, eventDispatcher,
+                leaderboardDirtyMarker, accountLoader, null, () -> false);
+    }
+
+    EconomyOperations(AccountRegistry accountRegistry,
+                      Supplier<EconomyConfigSnapshot> configSupplier,
+                      Map<UUID, Long> lastPayTime,
+                      Consumer<TransactionEntry> transactionLogger,
+                      EventDispatcher eventDispatcher,
+                      Consumer<String> leaderboardDirtyMarker,
+                      Function<UUID, AccountLease> accountLoader,
+                      @Nullable AccountRepository repository,
+                      BooleanSupplier dbAuthoritativeSupplier) {
         this.accountRegistry = accountRegistry;
         this.configSupplier = configSupplier;
         this.lastPayTime = lastPayTime;
@@ -66,6 +97,12 @@ final class EconomyOperations {
         this.eventDispatcher = eventDispatcher;
         this.leaderboardDirtyMarker = leaderboardDirtyMarker;
         this.accountLoader = accountLoader;
+        this.repository = repository;
+        this.dbAuthoritativeSupplier = dbAuthoritativeSupplier;
+    }
+
+    private boolean isDbAuthoritative() {
+        return repository != null && dbAuthoritativeSupplier.getAsBoolean();
     }
 
     BalanceCheckResult canDeposit(UUID id, BigDecimal amount) {
@@ -167,6 +204,11 @@ final class EconomyOperations {
                     scaled == null ? "Amount exceeds storage limit" : "Amount must be positive");
         }
 
+        if (isDbAuthoritative()) {
+            return executeDbBalanceMutation(id, currency, BalanceMutationKind.DEPOSIT,
+                    TransactionType.GIVE, BalanceChangeEvent.Reason.GIVE, scaled, source);
+        }
+
         try (AccountLease lease = requireLease(id)) {
             if (lease == null) {
                 return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
@@ -246,6 +288,11 @@ final class EconomyOperations {
         if (scaled == null || scaled.compareTo(BigDecimal.ZERO) <= 0) {
             return failure(FailureReason.INVALID_AMOUNT, scaledOrZero(scaled), BigDecimal.ZERO,
                     scaled == null ? "Amount exceeds storage limit" : "Amount must be positive");
+        }
+
+        if (isDbAuthoritative()) {
+            return executeDbBalanceMutation(id, currency, BalanceMutationKind.WITHDRAW,
+                    TransactionType.TAKE, BalanceChangeEvent.Reason.TAKE, scaled, source);
         }
 
         try (AccountLease lease = requireLease(id)) {
@@ -331,6 +378,11 @@ final class EconomyOperations {
             return failure(FailureReason.BALANCE_LIMIT, BigDecimal.ZERO, BigDecimal.ZERO, "Balance limit reached");
         }
 
+        if (isDbAuthoritative()) {
+            return executeDbBalanceMutation(id, currency, BalanceMutationKind.SET,
+                    TransactionType.SET, BalanceChangeEvent.Reason.SET, scaled, source);
+        }
+
         try (AccountLease lease = requireLease(id)) {
             if (lease == null) {
                 return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
@@ -401,6 +453,11 @@ final class EconomyOperations {
         CurrencyDefinition currency = resolveCurrency(currentConfig, currencyId);
         if (currency == null) {
             return failure(FailureReason.UNKNOWN_CURRENCY, BigDecimal.ZERO, BigDecimal.ZERO, "Unknown currency");
+        }
+
+        if (isDbAuthoritative()) {
+            return executeDbBalanceMutation(id, currency, BalanceMutationKind.RESET,
+                    TransactionType.RESET, BalanceChangeEvent.Reason.RESET, currency.startingBalance(), source);
         }
 
         try (AccountLease lease = requireLease(id)) {
@@ -667,6 +724,10 @@ final class EconomyOperations {
             return DirectTransferResult.failure(DirectTransferResult.Status.SELF_TRANSFER, scaled, "Cannot transfer to self");
         }
 
+        if (isDbAuthoritative()) {
+            return executeDbDirectTransfer(fromId, toId, currency, scaled);
+        }
+
         try (LeasedAccounts accounts = requireAccounts(fromId, toId)) {
             if (accounts == null) {
                 return DirectTransferResult.failure(DirectTransferResult.Status.ACCOUNT_NOT_FOUND, scaled, "Account not found");
@@ -796,6 +857,10 @@ final class EconomyOperations {
                 && currentConfig.taxDestination() == TaxDestination.TREASURY
                 && !fromId.equals(AccountService.TREASURY_ACCOUNT_ID)
                 && !toId.equals(AccountService.TREASURY_ACCOUNT_ID);
+
+        if (isDbAuthoritative()) {
+            return executeDbPay(fromId, toId, currency, scaled, received, tax, routeTax, currentConfig);
+        }
 
         try (AccountLease treasuryLease = routeTax ? requireLease(AccountService.TREASURY_ACCOUNT_ID) : null;
              LeasedAccounts accounts = requireAccounts(fromId, toId)) {
@@ -1069,6 +1134,10 @@ final class EconomyOperations {
                     scaledOrZero(debited), scaledOrZero(credited));
         }
 
+        if (isDbAuthoritative()) {
+            return executeDbConvertCurrency(id, from, to, debited, credited);
+        }
+
         try (AccountLease lease = requireLease(id)) {
             if (lease == null) {
                 return ExchangeResult.failed(ExchangeResult.Status.ACCOUNT_NOT_FOUND, debited, credited);
@@ -1164,5 +1233,317 @@ final class EconomyOperations {
                 return ExchangeResult.success(debited, credited, fromFinal, toFinal);
             });
         }
+    }
+
+    // ── DB-authoritative cross-server execution ──────────────────────────────
+
+    private EconomyOperationResponse executeDbBalanceMutation(UUID id,
+                                                              CurrencyDefinition currency,
+                                                              BalanceMutationKind kind,
+                                                              TransactionType transactionType,
+                                                              BalanceChangeEvent.Reason reason,
+                                                              BigDecimal amount,
+                                                              @Nullable String source) {
+        AccountRecord preview = loadFreshPreview(id);
+        if (preview == null) {
+            return failure(FailureReason.ACCOUNT_NOT_FOUND, amount, BigDecimal.ZERO, "Account not found");
+        }
+        BigDecimal previewBefore = preview.getBalance(currency.id());
+        if (preview.isFrozen()) {
+            return failure(FailureReason.FROZEN, amount, previewBefore, "Account is frozen");
+        }
+        BigDecimal previewAfter = switch (kind) {
+            case DEPOSIT -> previewBefore.add(amount);
+            case WITHDRAW -> previewBefore.subtract(amount);
+            case SET, RESET -> amount;
+        };
+        if (kind == BalanceMutationKind.WITHDRAW && previewBefore.compareTo(amount) < 0) {
+            return failure(FailureReason.INSUFFICIENT_FUNDS, amount, previewBefore, "Insufficient funds");
+        }
+        if ((kind == BalanceMutationKind.DEPOSIT || kind == BalanceMutationKind.SET)
+                && exceedsBalanceLimit(previewAfter, currency)) {
+            return failure(FailureReason.BALANCE_LIMIT, amount, previewBefore, "Balance limit reached");
+        }
+
+        BalanceChangeEvent preEvent = new BalanceChangeEvent(id, previewBefore, previewAfter, reason, currency.id());
+        boolean cancelled = eventDispatcher.runOnDispatchThread(() -> {
+            eventDispatcher.dispatch(preEvent);
+            return preEvent.isCancelled();
+        });
+        if (cancelled) {
+            return failure(FailureReason.CANCELLED, amount, previewBefore, "Cancelled by plugin");
+        }
+
+        BalanceMutationResult outcome;
+        try {
+            outcome = repository.executeBalanceMutation(new BalanceMutationRequest(
+                    id, currency.id(), kind, amount,
+                    kind == BalanceMutationKind.RESET ? null : currency.maxBalance(),
+                    transactionType, source, System.currentTimeMillis()));
+        } catch (SQLException e) {
+            throw new OpenEcoApiException("Failed to execute atomic balance mutation for " + id, e);
+        }
+        if (!outcome.isSuccess()) {
+            return failure(mapFailureReason(outcome.status()), amount, outcome.before(), messageFor(outcome.status()));
+        }
+        applyCommittedBalance(id, currency.id(), outcome.after(), outcome.newVersion(), outcome.updatedAt());
+        leaderboardDirtyMarker.accept(currency.id());
+        eventDispatcher.dispatchNotification(
+                new BalanceChangedEvent(id, outcome.before(), outcome.after(), reason, currency.id()));
+        return success(amount, outcome.after());
+    }
+
+    private DirectTransferResult executeDbDirectTransfer(UUID fromId, UUID toId,
+                                                         CurrencyDefinition currency,
+                                                         BigDecimal scaled) {
+        AccountRecord fromPreview = loadFreshPreview(fromId);
+        AccountRecord toPreview = loadFreshPreview(toId);
+        if (fromPreview == null || toPreview == null) {
+            return DirectTransferResult.failure(DirectTransferResult.Status.ACCOUNT_NOT_FOUND, scaled, "Account not found");
+        }
+        if (fromPreview.isFrozen() || toPreview.isFrozen()) {
+            return DirectTransferResult.failure(DirectTransferResult.Status.FROZEN, scaled, "Account is frozen");
+        }
+        BigDecimal fromPreviewBefore = fromPreview.getBalance(currency.id());
+        if (fromPreviewBefore.compareTo(scaled) < 0) {
+            return DirectTransferResult.failure(DirectTransferResult.Status.INSUFFICIENT_FUNDS, scaled, "Insufficient funds");
+        }
+        BigDecimal toPreviewBefore = toPreview.getBalance(currency.id());
+        BigDecimal toPreviewAfter = toPreviewBefore.add(scaled);
+        if (exceedsBalanceLimit(toPreviewAfter, currency)) {
+            return DirectTransferResult.failure(DirectTransferResult.Status.BALANCE_LIMIT, scaled, "Balance limit reached");
+        }
+
+        BalanceChangeEvent fromEvent = new BalanceChangeEvent(fromId, fromPreviewBefore,
+                fromPreviewBefore.subtract(scaled), BalanceChangeEvent.Reason.PAY_SENT, currency.id());
+        BalanceChangeEvent toEvent = new BalanceChangeEvent(toId, toPreviewBefore,
+                toPreviewAfter, BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id());
+        boolean cancelled = eventDispatcher.runOnDispatchThread(() -> {
+            eventDispatcher.dispatch(fromEvent);
+            eventDispatcher.dispatch(toEvent);
+            return fromEvent.isCancelled() || toEvent.isCancelled();
+        });
+        if (cancelled) {
+            return DirectTransferResult.failure(DirectTransferResult.Status.CANCELLED, scaled, "Cancelled by plugin");
+        }
+
+        DirectTransferOutcome outcome;
+        try {
+            outcome = repository.executeDirectTransfer(new DirectTransferRequest(
+                    fromId, toId, currency.id(), scaled, currency.maxBalance(), System.currentTimeMillis()));
+        } catch (SQLException e) {
+            throw new OpenEcoApiException("Failed to execute atomic transfer " + fromId + " -> " + toId, e);
+        }
+        if (!outcome.isSuccess()) {
+            return DirectTransferResult.failure(mapDirectTransferStatus(outcome.status()), scaled, messageFor(outcome.status()));
+        }
+        applyCommittedBalance(fromId, currency.id(), outcome.fromAfter(), outcome.fromNewVersion(), outcome.updatedAt());
+        applyCommittedBalance(toId, currency.id(), outcome.toAfter(), outcome.toNewVersion(), outcome.updatedAt());
+        leaderboardDirtyMarker.accept(currency.id());
+        eventDispatcher.dispatchNotification(new BalanceChangedEvent(
+                fromId, outcome.fromBefore(), outcome.fromAfter(), BalanceChangeEvent.Reason.PAY_SENT, currency.id()));
+        eventDispatcher.dispatchNotification(new BalanceChangedEvent(
+                toId, outcome.toBefore(), outcome.toAfter(), BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id()));
+        return DirectTransferResult.success(scaled, outcome.fromAfter(), outcome.toAfter());
+    }
+
+    private PayResult executeDbPay(UUID fromId, UUID toId, CurrencyDefinition currency,
+                                   BigDecimal scaled, BigDecimal received, BigDecimal tax,
+                                   boolean routeTax, EconomyConfigSnapshot currentConfig) {
+        AccountRecord fromPreview = loadFreshPreview(fromId);
+        AccountRecord toPreview = loadFreshPreview(toId);
+        if (fromPreview == null || toPreview == null) {
+            return PayResult.accountNotFound();
+        }
+        if (fromPreview.isFrozen() || toPreview.isFrozen()) {
+            return PayResult.frozen();
+        }
+
+        PayEvent event = new PayEvent(fromId, toId, scaled, tax, received, currency.id());
+        boolean cancelled = eventDispatcher.runOnDispatchThread(() -> {
+            eventDispatcher.dispatch(event);
+            return event.isCancelled();
+        });
+        if (cancelled) {
+            return PayResult.cancelled();
+        }
+
+        if (currentConfig.payCooldownMs() > 0) {
+            long last = lastPayTime.getOrDefault(fromId, 0L);
+            long remaining = currentConfig.payCooldownMs() - (System.currentTimeMillis() - last);
+            if (remaining > 0) {
+                return PayResult.onCooldown(remaining);
+            }
+            if (last != 0L) {
+                lastPayTime.remove(fromId, last);
+            }
+        }
+
+        PayOutcome outcome;
+        try {
+            outcome = repository.executePay(new PayRequest(
+                    fromId,
+                    toId,
+                    routeTax ? AccountService.TREASURY_ACCOUNT_ID : null,
+                    currency.id(),
+                    scaled,
+                    received,
+                    tax,
+                    currency.maxBalance(),
+                    System.currentTimeMillis()));
+        } catch (SQLException e) {
+            throw new OpenEcoApiException("Failed to execute atomic pay " + fromId + " -> " + toId, e);
+        }
+        if (!outcome.isSuccess()) {
+            return switch (outcome.status()) {
+                case ACCOUNT_NOT_FOUND -> PayResult.accountNotFound();
+                case FROZEN -> PayResult.frozen();
+                case INSUFFICIENT_FUNDS -> PayResult.insufficientFunds();
+                case BALANCE_LIMIT -> PayResult.balanceLimit();
+                default -> PayResult.cancelled();
+            };
+        }
+        lastPayTime.put(fromId, outcome.updatedAt());
+        applyCommittedBalance(fromId, currency.id(), outcome.fromAfter(), outcome.fromNewVersion(), outcome.updatedAt());
+        applyCommittedBalance(toId, currency.id(), outcome.toAfter(), outcome.toNewVersion(), outcome.updatedAt());
+        if (outcome.treasuryCredited() && outcome.treasuryAfter() != null) {
+            applyCommittedBalance(AccountService.TREASURY_ACCOUNT_ID, currency.id(),
+                    outcome.treasuryAfter(), outcome.treasuryNewVersion(), outcome.updatedAt());
+        }
+        leaderboardDirtyMarker.accept(currency.id());
+        eventDispatcher.dispatchNotification(new PayCompletedEvent(
+                fromId, toId, scaled, received, tax,
+                outcome.fromBefore(), outcome.fromAfter(),
+                outcome.toBefore(), outcome.toAfter(), currency.id()));
+        eventDispatcher.dispatchNotification(new BalanceChangedEvent(
+                fromId, outcome.fromBefore(), outcome.fromAfter(), BalanceChangeEvent.Reason.PAY_SENT, currency.id()));
+        eventDispatcher.dispatchNotification(new BalanceChangedEvent(
+                toId, outcome.toBefore(), outcome.toAfter(), BalanceChangeEvent.Reason.PAY_RECEIVED, currency.id()));
+        if (outcome.treasuryCredited() && outcome.treasuryBefore() != null && outcome.treasuryAfter() != null) {
+            eventDispatcher.dispatchNotification(new BalanceChangedEvent(
+                    AccountService.TREASURY_ACCOUNT_ID, outcome.treasuryBefore(), outcome.treasuryAfter(),
+                    BalanceChangeEvent.Reason.GIVE, currency.id()));
+        }
+        return PayResult.success(scaled, received, tax);
+    }
+
+    private ExchangeResult executeDbConvertCurrency(UUID id, CurrencyDefinition from, CurrencyDefinition to,
+                                                    BigDecimal debited, BigDecimal credited) {
+        AccountRecord preview = loadFreshPreview(id);
+        if (preview == null) {
+            return ExchangeResult.failed(ExchangeResult.Status.ACCOUNT_NOT_FOUND, debited, credited);
+        }
+        if (preview.isFrozen()) {
+            return ExchangeResult.failed(ExchangeResult.Status.FROZEN, debited, credited);
+        }
+        BigDecimal fromBefore = preview.getBalance(from.id());
+        BigDecimal toBefore = preview.getBalance(to.id());
+        if (fromBefore.compareTo(debited) < 0) {
+            return ExchangeResult.failed(ExchangeResult.Status.INSUFFICIENT_FUNDS, debited, credited);
+        }
+        if (exceedsBalanceLimit(toBefore.add(credited), to)) {
+            return ExchangeResult.failed(ExchangeResult.Status.BALANCE_LIMIT, debited, credited);
+        }
+
+        BalanceChangeEvent debitEvent = new BalanceChangeEvent(
+                id, fromBefore, fromBefore.subtract(debited), BalanceChangeEvent.Reason.EXCHANGE_OUT, from.id());
+        BalanceChangeEvent creditEvent = new BalanceChangeEvent(
+                id, toBefore, toBefore.add(credited), BalanceChangeEvent.Reason.EXCHANGE_IN, to.id());
+        boolean cancelled = eventDispatcher.runOnDispatchThread(() -> {
+            eventDispatcher.dispatch(debitEvent);
+            if (debitEvent.isCancelled()) {
+                return true;
+            }
+            eventDispatcher.dispatch(creditEvent);
+            return creditEvent.isCancelled();
+        });
+        if (cancelled) {
+            return ExchangeResult.failed(ExchangeResult.Status.CANCELLED, debited, credited);
+        }
+
+        CurrencyConversionResult outcome;
+        try {
+            outcome = repository.executeCurrencyConversion(new CurrencyConversionRequest(
+                    id, from.id(), to.id(), debited, credited, to.maxBalance(), System.currentTimeMillis()));
+        } catch (SQLException e) {
+            throw new OpenEcoApiException("Failed to execute atomic currency conversion for " + id, e);
+        }
+        if (!outcome.isSuccess()) {
+            return ExchangeResult.failed(switch (outcome.status()) {
+                case ACCOUNT_NOT_FOUND -> ExchangeResult.Status.ACCOUNT_NOT_FOUND;
+                case FROZEN -> ExchangeResult.Status.FROZEN;
+                case INSUFFICIENT_FUNDS -> ExchangeResult.Status.INSUFFICIENT_FUNDS;
+                case BALANCE_LIMIT -> ExchangeResult.Status.BALANCE_LIMIT;
+                default -> ExchangeResult.Status.CANCELLED;
+            }, debited, credited);
+        }
+        AccountRecord live = accountRegistry.getLiveRecord(id);
+        if (live != null) {
+            live.applyCommittedBalances(
+                    Map.of(from.id(), outcome.fromAfter(), to.id(), outcome.toAfter()),
+                    outcome.newVersion(), outcome.updatedAt());
+        }
+        leaderboardDirtyMarker.accept(from.id());
+        leaderboardDirtyMarker.accept(to.id());
+        eventDispatcher.dispatchNotification(new BalanceChangedEvent(
+                id, outcome.fromBefore(), outcome.fromAfter(), BalanceChangeEvent.Reason.EXCHANGE_OUT, from.id()));
+        eventDispatcher.dispatchNotification(new BalanceChangedEvent(
+                id, outcome.toBefore(), outcome.toAfter(), BalanceChangeEvent.Reason.EXCHANGE_IN, to.id()));
+        return ExchangeResult.success(debited, credited, outcome.fromAfter(), outcome.toAfter());
+    }
+
+    private @Nullable AccountRecord loadFreshPreview(UUID id) {
+        try {
+            Optional<AccountRecord> loaded = repository.loadAccount(id);
+            if (loaded.isEmpty()) {
+                return null;
+            }
+            AccountRecord fresh = loaded.get();
+            AccountRecord live = accountRegistry.getLiveRecord(id);
+            if (live != null) {
+                live.overwriteIfNotStale(fresh);
+            }
+            return fresh;
+        } catch (SQLException e) {
+            throw new OpenEcoApiException("Failed to load account " + id + " from storage", e);
+        }
+    }
+
+    private void applyCommittedBalance(UUID id, String currencyId, BigDecimal balance,
+                                       long committedVersion, long updatedAt) {
+        AccountRecord live = accountRegistry.getLiveRecord(id);
+        if (live != null) {
+            live.applyCommittedBalance(currencyId, balance, committedVersion, updatedAt);
+        }
+    }
+
+    private static FailureReason mapFailureReason(Status status) {
+        return switch (status) {
+            case ACCOUNT_NOT_FOUND -> FailureReason.ACCOUNT_NOT_FOUND;
+            case FROZEN -> FailureReason.FROZEN;
+            case INSUFFICIENT_FUNDS -> FailureReason.INSUFFICIENT_FUNDS;
+            case BALANCE_LIMIT -> FailureReason.BALANCE_LIMIT;
+            default -> FailureReason.CANCELLED;
+        };
+    }
+
+    private static DirectTransferResult.Status mapDirectTransferStatus(Status status) {
+        return switch (status) {
+            case ACCOUNT_NOT_FOUND -> DirectTransferResult.Status.ACCOUNT_NOT_FOUND;
+            case FROZEN -> DirectTransferResult.Status.FROZEN;
+            case INSUFFICIENT_FUNDS -> DirectTransferResult.Status.INSUFFICIENT_FUNDS;
+            case BALANCE_LIMIT -> DirectTransferResult.Status.BALANCE_LIMIT;
+            default -> DirectTransferResult.Status.CANCELLED;
+        };
+    }
+
+    private static String messageFor(Status status) {
+        return switch (status) {
+            case ACCOUNT_NOT_FOUND -> "Account not found";
+            case FROZEN -> "Account is frozen";
+            case INSUFFICIENT_FUNDS -> "Insufficient funds";
+            case BALANCE_LIMIT -> "Balance limit reached";
+            default -> "Operation failed";
+        };
     }
 }

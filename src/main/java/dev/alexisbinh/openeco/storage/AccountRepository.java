@@ -19,6 +19,17 @@ package dev.alexisbinh.openeco.storage;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.service.LeaderboardExclusions;
 import dev.alexisbinh.openeco.service.LeaderboardView;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.AccountStateOutcome;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.BalanceMutationRequest;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.BalanceMutationResult;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.CurrencyConversionRequest;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.CurrencyConversionResult;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.DirectTransferOutcome;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.DirectTransferRequest;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.OptimisticBatchResult;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.PayOutcome;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.PayRequest;
+import org.jetbrains.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
@@ -166,6 +177,39 @@ public interface AccountRepository extends TransactionRepository {
     }
 
     void upsertBatch(Collection<AccountRecord> records) throws SQLException;
+
+    default OptimisticBatchResult upsertBatchOptimistic(Collection<AccountRecord> records) throws SQLException {
+        throw new UnsupportedOperationException("Optimistic batch upserts are not supported by this repository");
+    }
+
+    default BalanceMutationResult executeBalanceMutation(BalanceMutationRequest request) throws SQLException {
+        throw new UnsupportedOperationException("DB-authoritative mutations are not supported by this repository");
+    }
+
+    default CurrencyConversionResult executeCurrencyConversion(CurrencyConversionRequest request) throws SQLException {
+        throw new UnsupportedOperationException("DB-authoritative mutations are not supported by this repository");
+    }
+
+    default DirectTransferOutcome executeDirectTransfer(DirectTransferRequest request) throws SQLException {
+        throw new UnsupportedOperationException("DB-authoritative mutations are not supported by this repository");
+    }
+
+    default PayOutcome executePay(PayRequest request) throws SQLException {
+        throw new UnsupportedOperationException("DB-authoritative mutations are not supported by this repository");
+    }
+
+    default AccountStateOutcome executeSetFrozen(UUID accountId, boolean frozen, long timestampMs) throws SQLException {
+        throw new UnsupportedOperationException("DB-authoritative mutations are not supported by this repository");
+    }
+
+    default AccountStateOutcome executeRename(UUID accountId, String newName, boolean allowSystemAccount,
+                                              long timestampMs) throws SQLException {
+        throw new UnsupportedOperationException("DB-authoritative mutations are not supported by this repository");
+    }
+
+    default AccountStateOutcome executeDelete(UUID accountId, boolean allowSystemAccount) throws SQLException {
+        throw new UnsupportedOperationException("DB-authoritative mutations are not supported by this repository");
+    }
 
     void delete(UUID accountId) throws SQLException;
 

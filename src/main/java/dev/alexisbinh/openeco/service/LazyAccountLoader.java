@@ -181,6 +181,21 @@ final class LazyAccountLoader {
         if (evicted > 0) log.fine("Evicted " + evicted + " inactive economy accounts from cache.");
     }
 
+    boolean evictAccountIfClean(UUID id) {
+        if (!lazyModeSupplier.getAsBoolean()) return false;
+        synchronized (flushLock) {
+            synchronized (persistenceLock) {
+                synchronized (accountIdentityLock) {
+                    if (accountRegistry.evictIfClean(id)) {
+                        accountIdentityVersion.incrementAndGet();
+                        return true;
+                    }
+                    return false;
+                }
+            }
+        }
+    }
+
     void clearMissing(UUID id, String normalizedName) {
         missingAccounts.remove(id);
         missingNames.remove(normalizedName);

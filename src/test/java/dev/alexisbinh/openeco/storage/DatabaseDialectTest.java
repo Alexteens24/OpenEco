@@ -109,4 +109,14 @@ class DatabaseDialectTest {
             assertTrue(matcher.end() < createSql.indexOf(idDef), dialect.name());
         }
     }
+
+    @Test
+    void retryableDeadlockMatchesSqlStateClass40AndMysql1213() {
+        assertTrue(JdbcAccountRepository.isRetryableDeadlock(new java.sql.SQLException("serialization", "40001")));
+        assertTrue(JdbcAccountRepository.isRetryableDeadlock(new java.sql.SQLException("pg deadlock", "40P01")));
+        assertTrue(JdbcAccountRepository.isRetryableDeadlock(new java.sql.SQLException("mysql deadlock", "HY000", 1213)));
+        assertFalse(JdbcAccountRepository.isRetryableDeadlock(new java.sql.SQLException("unique violation", "23505")));
+        assertFalse(JdbcAccountRepository.isRetryableDeadlock(new java.sql.SQLException("syntax error", "42000")));
+        assertFalse(JdbcAccountRepository.isRetryableDeadlock(new java.sql.SQLException("no state")));
+    }
 }

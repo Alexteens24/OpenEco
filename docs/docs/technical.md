@@ -50,15 +50,28 @@ When `cross-server.enabled` is true:
 
 This is handoff sync, not real-time global replication. Balances are not broadcast live to every backend.
 
-### Write conflicts
+### Write conflicts and `write-mode`
 
-Flushes are last-writer-wins. A dirty account is written by updating its `accounts` row and replacing all of its `account_balances` rows from the in-memory snapshot; there is no version or compare-and-set check. On a single server this is safe because the registry serializes writes per account. It is unsafe when two processes write the same account:
+With the default `cross-server.write-mode: handoff`, flushes are last-writer-wins. A dirty account is written by updating its `accounts` row and replacing all of its `account_balances` rows from the in-memory snapshot. On a single server this is safe because the registry serializes writes per account. It is unsafe when two processes write the same account:
 
-- two backends holding the same account at once (the one-authority rule is violated),
+- two backends holding the same account at once (including offline `/pay`, `/eco give`, or shared `Server-Treasury` tax writes),
 - a migration or backup restore pointed at a database a live server is still writing,
 - manual SQL edits while the server is running.
 
-In those cases the later write silently wins and can revert balances or drop currencies the other side added. If conflict detection is ever added, the natural place is the batch upsert: a `version` column with `UPDATE ... WHERE version = ?`, treating zero affected rows as a conflict to reload or reject.
+When `cross-server.enabled: true` (lazy mode), clean accounts are now evicted from RAM after flushing on quit to narrow the stale-cache window in `handoff` mode.
+
+To eliminate lost updates across backends sharing MySQL, MariaDB, or PostgreSQL, set `cross-server.write-mode: db-authoritative` (opt-in, restart required):
+
+- Balance mutations (`deposit`, `withdraw`, `set`, `reset`, `convertCurrency`, `directTransfer`, `pay`) and lifecycle mutations (`freeze`, `unfreeze`, `rename`, `delete`) execute in a single database transaction using `SELECT ... FOR UPDATE` on `accounts` ordered by UUID (preventing deadlocks between paired player transfers).
+- Only the affected `account_balances` row(s) are updated (other currencies on the same account are preserved).
+- `Server-Treasury` tax credits run at the end of the `/pay` transaction inside a savepoint as a conditional delta update (`balance = balance + ?`), avoiding lock waits during player checks and falling back to burn if the treasury is missing, frozen, or over its cap. Because this lock is acquired after `{from, to}`, a concurrent transfer directly involving `Server-Treasury` can trigger a transient deadlock, which is safely rolled back and retried.
+- Transaction history rows are inserted in the same database transaction with monotonic timestamps, and `accounts.version` is incremented on every write.
+- Any fallback snapshot flush uses `upsertBatchOptimistic` (`UPDATE ... WHERE id = ? AND version = ?`) so stale snapshots never overwrite newer remote state.
+- Transient deadlocks and serialization failures (`SQLState 40xxx`, including `40001` and PostgreSQL `40P01`, plus MySQL/MariaDB error `1213`) are retried up to 3 times with short jittered backoff.
+- Cancellable pre-events run on the dispatch thread using a fresh preview read before the DB transaction (if cancelled, no write occurs); all invariants are re-verified under `FOR UPDATE` inside the transaction. Post-events fire after commit, and local cache records update only when `committedVersion >= live.version`.
+- `/pay` and `/eco` mutations run asynchronously in this mode so remote DB latency does not stall the main tick thread (note that RCON replies are therefore not returned synchronously). `pay.cooldown-seconds` remains per-server in memory.
+
+Single-server deployments (`cross-server.enabled: false`) remain completely in-memory with periodic autosave and zero extra DB round-trips.
 
 ## Crash semantics
 

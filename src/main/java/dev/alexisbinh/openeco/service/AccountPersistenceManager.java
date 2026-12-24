@@ -19,13 +19,16 @@ package dev.alexisbinh.openeco.service;
 import dev.alexisbinh.openeco.api.OpenEcoApiException;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.storage.AccountRepository;
+import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.OptimisticBatchResult;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Logger;
 
 /**
@@ -40,6 +43,7 @@ final class AccountPersistenceManager {
     private final Logger log;
     private final Object flushLock;
     private final Object persistenceLock;
+    private final BooleanSupplier optimisticFlushSupplier;
     private final Set<UUID> blockedAccounts = ConcurrentHashMap.newKeySet();
 
     AccountPersistenceManager(AccountRepository repository,
@@ -48,12 +52,23 @@ final class AccountPersistenceManager {
                               Logger log,
                               Object flushLock,
                               Object persistenceLock) {
+        this(repository, accountRegistry, transactionHistoryService, log, flushLock, persistenceLock, () -> false);
+    }
+
+    AccountPersistenceManager(AccountRepository repository,
+                              AccountRegistry accountRegistry,
+                              TransactionHistoryService transactionHistoryService,
+                              Logger log,
+                              Object flushLock,
+                              Object persistenceLock,
+                              BooleanSupplier optimisticFlushSupplier) {
         this.repository = repository;
         this.accountRegistry = accountRegistry;
         this.transactionHistoryService = transactionHistoryService;
         this.log = log;
         this.flushLock = flushLock;
         this.persistenceLock = persistenceLock;
+        this.optimisticFlushSupplier = optimisticFlushSupplier;
     }
 
     boolean flushDirty() {
@@ -114,7 +129,16 @@ final class AccountPersistenceManager {
         }
 
         try {
-            repository.upsertBatch(List.of(snap));
+            if (optimisticFlushSupplier.getAsBoolean()) {
+                OptimisticBatchResult result = repository.upsertBatchOptimistic(List.of(snap));
+                applyCommittedVersions(result.committedVersions());
+                if (!result.conflictedIds().isEmpty()) {
+                    log.warning("Skipped stale snapshot flush for " + id
+                            + " due to a newer remote version in storage.");
+                }
+            } else {
+                repository.upsertBatch(List.of(snap));
+            }
             blockedAccounts.remove(id);
         } catch (SQLException e) {
             markDirty(id);
@@ -141,6 +165,16 @@ final class AccountPersistenceManager {
 
     private List<AccountRecord> persist(List<AccountRecord> snapshots) {
         try {
+            if (optimisticFlushSupplier.getAsBoolean()) {
+                OptimisticBatchResult result = repository.upsertBatchOptimistic(snapshots);
+                applyCommittedVersions(result.committedVersions());
+                if (!result.conflictedIds().isEmpty()) {
+                    log.warning("Skipped stale snapshot flush for " + result.conflictedIds().size()
+                            + " account(s) due to newer remote versions in storage: " + result.conflictedIds());
+                }
+                snapshots.forEach(snapshot -> blockedAccounts.remove(snapshot.getId()));
+                return List.of();
+            }
             repository.upsertBatch(snapshots);
             snapshots.forEach(snapshot -> blockedAccounts.remove(snapshot.getId()));
             return List.of();
@@ -153,7 +187,16 @@ final class AccountPersistenceManager {
         List<AccountRecord> failed = new ArrayList<>();
         for (AccountRecord snapshot : snapshots) {
             try {
-                repository.upsertBatch(List.of(snapshot));
+                if (optimisticFlushSupplier.getAsBoolean()) {
+                    OptimisticBatchResult result = repository.upsertBatchOptimistic(List.of(snapshot));
+                    applyCommittedVersions(result.committedVersions());
+                    if (!result.conflictedIds().isEmpty()) {
+                        log.warning("Skipped stale snapshot flush for " + snapshot.getId()
+                                + " due to a newer remote version in storage.");
+                    }
+                } else {
+                    repository.upsertBatch(List.of(snapshot));
+                }
                 blockedAccounts.remove(snapshot.getId());
             } catch (SQLException single) {
                 failed.add(snapshot);
@@ -161,6 +204,17 @@ final class AccountPersistenceManager {
             }
         }
         return failed;
+    }
+
+    private void applyCommittedVersions(Map<UUID, Long> committedVersions) {
+        for (Map.Entry<UUID, Long> entry : committedVersions.entrySet()) {
+            AccountRecord live = accountRegistry.getLiveRecord(entry.getKey());
+            if (live != null) {
+                // Atomic monotonic check under live's monitor: ignores a stale flush version if a
+                // concurrent DB-authoritative mutation already advanced live.version.
+                live.markPersisted(entry.getValue());
+            }
+        }
     }
 
     private void reportBlockedAccount(AccountRecord snapshot, SQLException cause, SQLException batchFailure) {
