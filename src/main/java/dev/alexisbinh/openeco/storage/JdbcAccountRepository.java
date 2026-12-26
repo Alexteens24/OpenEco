@@ -62,7 +62,7 @@ public class JdbcAccountRepository implements AccountRepository {
     private static final int ACCOUNT_SCAN_FETCH_SIZE = 1_000;
     private static final int MAX_TX_RETRIES = 3;
     private static final BigDecimal MAX_DECIMAL_VALUE = new BigDecimal("9999999999999999999999.99999999");
-    private static final String ACCOUNT_SCAN_SQL = """
+    private static final String ACCOUNT_SELECT_PREFIX = """
             SELECT a.id AS account_id,
                    a.name AS account_name,
                    a.created_at AS account_created_at,
@@ -76,8 +76,8 @@ public class JdbcAccountRepository implements AccountRepository {
                    b.updated_at AS balance_updated_at
               FROM accounts a
               LEFT JOIN account_balances b ON b.account_id = a.id
-             ORDER BY a.id, b.currency_id
             """;
+    private static final String ACCOUNT_SCAN_SQL = ACCOUNT_SELECT_PREFIX + " ORDER BY a.id, b.currency_id";
 
     private final HikariDataSource dataSource;
     private final DatabaseDialect dialect;
@@ -425,55 +425,47 @@ public class JdbcAccountRepository implements AccountRepository {
                 ps.setFetchSize(ACCOUNT_SCAN_FETCH_SIZE);
             }
             try (ResultSet rs = ps.executeQuery()) {
-                List<AccountRecord> batch = new ArrayList<>(batchSize);
-                UUID currentId = null;
-                PersistedAccountRow currentAccount = null;
-                Map<String, PersistedBalanceRow> currentBalances = new LinkedHashMap<>();
-
-                while (rs.next()) {
-                    UUID rowId = UUID.fromString(rs.getString("account_id"));
-                    if (currentId != null && !currentId.equals(rowId)) {
-                        batch.add(buildScannedRecord(currentId, currentAccount, currentBalances));
-                        if (batch.size() == batchSize) {
-                            consumer.accept(List.copyOf(batch));
-                            batch.clear();
-                        }
-                        currentBalances = new LinkedHashMap<>();
-                    }
-                    if (!rowId.equals(currentId)) {
-                        currentId = rowId;
-                        currentAccount = new PersistedAccountRow(
-                                rs.getString("account_name"),
-                                rs.getLong("account_created_at"),
-                                rs.getLong("account_updated_at"),
-                                rs.getBoolean("account_frozen"),
-                                rs.getBoolean("account_system"),
-                                rs.getBoolean("account_pay_blocked"),
-                                rs.getLong("account_version"));
-                    }
-
-                    String rawCurrencyId = rs.getString("balance_currency_id");
-                    if (rawCurrencyId != null) {
-                        String currencyId = normalizePersistedCurrencyId(rawCurrencyId);
-                        PersistedBalanceRow candidate = new PersistedBalanceRow(
-                                currencyId,
-                                rs.getBigDecimal("balance_value"),
-                                rs.getLong("balance_updated_at"));
-                        String lookupKey = normalizeCurrencyLookupKey(currencyId);
-                        PersistedBalanceRow existing = currentBalances.get(lookupKey);
-                        if (existing == null || candidate.updatedAt() >= existing.updatedAt()) {
-                            currentBalances.put(lookupKey, candidate);
-                        }
-                    }
-                }
-
-                if (currentId != null) {
-                    batch.add(buildScannedRecord(currentId, currentAccount, currentBalances));
-                }
-                if (!batch.isEmpty()) {
-                    consumer.accept(List.copyOf(batch));
-                }
+                readAccountRows(rs, batchSize, consumer);
             }
+        }
+    }
+
+    private void readAccountRows(ResultSet rs, int batchSize, AccountBatchConsumer consumer) throws SQLException {
+        List<AccountRecord> batch = new ArrayList<>(batchSize);
+        UUID currentId = null;
+        PersistedAccountRow currentAccount = null;
+        Map<String, PersistedBalanceRow> currentBalances = new LinkedHashMap<>();
+
+        while (rs.next()) {
+            UUID rowId = UUID.fromString(rs.getString("account_id"));
+            if (currentId != null && !currentId.equals(rowId)) {
+                batch.add(buildScannedRecord(currentId, currentAccount, currentBalances));
+                if (batch.size() == batchSize) {
+                    consumer.accept(List.copyOf(batch));
+                    batch.clear();
+                }
+                currentBalances = new LinkedHashMap<>();
+            }
+            if (!rowId.equals(currentId)) {
+                currentId = rowId;
+                currentAccount = new PersistedAccountRow(
+                        rs.getString("account_name"),
+                        rs.getLong("account_created_at"),
+                        rs.getLong("account_updated_at"),
+                        rs.getBoolean("account_frozen"),
+                        rs.getBoolean("account_system"),
+                        rs.getBoolean("account_pay_blocked"),
+                        rs.getLong("account_version"));
+            }
+
+            addPersistedBalance(rs, currentBalances);
+        }
+
+        if (currentId != null) {
+            batch.add(buildScannedRecord(currentId, currentAccount, currentBalances));
+        }
+        if (!batch.isEmpty()) {
+            consumer.accept(List.copyOf(batch));
         }
     }
 
@@ -591,6 +583,48 @@ public class JdbcAccountRepository implements AccountRepository {
             }
         }
         return Map.copyOf(names);
+    }
+
+    @Override
+    public Map<UUID, Long> loadVersions(Collection<UUID> accountIds) throws SQLException {
+        if (accountIds.isEmpty()) return Map.of();
+        List<UUID> ids = accountIds.stream().distinct().toList();
+        Map<UUID, Long> versions = new LinkedHashMap<>();
+        try (Connection conn = dataSource.getConnection()) {
+            for (int start = 0; start < ids.size(); start += 500) {
+                List<UUID> batch = ids.subList(start, Math.min(ids.size(), start + 500));
+                String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT id,version FROM accounts WHERE id IN (" + placeholders + ')')) {
+                    for (int i = 0; i < batch.size(); i++) ps.setString(i + 1, batch.get(i).toString());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) versions.put(UUID.fromString(rs.getString("id")), rs.getLong("version"));
+                    }
+                }
+            }
+        }
+        return Map.copyOf(versions);
+    }
+
+    @Override
+    public List<AccountRecord> loadAccounts(Collection<UUID> accountIds) throws SQLException {
+        if (accountIds.isEmpty()) return List.of();
+        List<UUID> ids = accountIds.stream().distinct().toList();
+        List<AccountRecord> records = new ArrayList<>(ids.size());
+        try (Connection conn = dataSource.getConnection()) {
+            for (int start = 0; start < ids.size(); start += 500) {
+                List<UUID> batch = ids.subList(start, Math.min(ids.size(), start + 500));
+                String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
+                String sql = ACCOUNT_SELECT_PREFIX + " WHERE a.id IN (" + placeholders + ") ORDER BY a.id, b.currency_id";
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    for (int i = 0; i < batch.size(); i++) ps.setString(i + 1, batch.get(i).toString());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        readAccountRows(rs, batch.size(), records::addAll);
+                    }
+                }
+            }
+        }
+        return List.copyOf(records);
     }
 
     @Override

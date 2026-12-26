@@ -272,6 +272,7 @@ class ConfigMigratorTest {
         assertEquals(1, upgraded.getInt("number-format.short-decimal-digits"));
         assertFalse(upgraded.getBoolean("baltop.short-format"));
         assertEquals("handoff", upgraded.getString("cross-server.write-mode"));
+        assertEquals(2, upgraded.getInt("cross-server.refresh-interval-seconds"));
         assertTrue(upgraded.getBoolean("commands.paytoggle.enabled"));
         assertTrue(upgraded.contains("messages.pay-receiver-blocked"));
     }
@@ -286,6 +287,7 @@ class ConfigMigratorTest {
 
         assertEquals(4, upgraded.getInt("config-version"));
         assertEquals("handoff", upgraded.getString("cross-server.write-mode"));
+        assertEquals(2, upgraded.getInt("cross-server.refresh-interval-seconds"));
         assertTrue(upgraded.getBoolean("commands.paytoggle.enabled"));
     }
 
@@ -299,10 +301,12 @@ class ConfigMigratorTest {
         v3.set("messages.paytoggle-enabled", null);
         v3.set("messages.paytoggle-disabled", null);
         v3.set("messages.eco-info-accepting-pay", null);
+        v3.set("cross-server.refresh-interval-seconds", null);
 
         YamlConfiguration upgraded = ConfigMigrator.rewrite(v3, loadBundledDefaultConfig());
 
         assertEquals(4, upgraded.getInt("config-version"));
+        assertEquals(2, upgraded.getInt("cross-server.refresh-interval-seconds"));
         assertTrue(upgraded.getBoolean("commands.paytoggle.enabled"));
         assertEquals("paytoggle", upgraded.getString("commands.paytoggle.name"));
         assertTrue(upgraded.contains("messages.pay-receiver-blocked"));

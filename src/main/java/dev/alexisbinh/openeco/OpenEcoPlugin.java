@@ -67,6 +67,7 @@ public class OpenEcoPlugin extends JavaPlugin {
     private ScheduledTask autoSaveTask;
     private ScheduledTask historyPruneTask;
     private ScheduledTask leaderboardRefreshTask;
+    private ScheduledTask onlineAccountRefreshTask;
     private ScheduledTask accountCacheMaintenanceTask;
     private BukkitContext fastStatsContext;
 
@@ -193,6 +194,9 @@ public class OpenEcoPlugin extends JavaPlugin {
         // ── Lazy account cache maintenance ─────────────────────────────────
         restartAccountCacheMaintenanceTask();
 
+        // ── Cross-server online account version polling (db-authoritative) ────
+        restartOnlineAccountRefreshTask();
+
         // ── History prune scheduler ───────────────────────────────────────────
         restartPruneTask();
 
@@ -254,6 +258,7 @@ public class OpenEcoPlugin extends JavaPlugin {
         restartAutoSaveTask();
         restartLeaderboardRefreshTask();
         restartAccountCacheMaintenanceTask();
+        restartOnlineAccountRefreshTask();
         restartPruneTask();
         return true;
     }
@@ -380,6 +385,22 @@ public class OpenEcoPlugin extends JavaPlugin {
                 TimeUnit.SECONDS);
     }
 
+    private void restartOnlineAccountRefreshTask() {
+        if (onlineAccountRefreshTask != null) {
+            onlineAccountRefreshTask.cancel();
+            onlineAccountRefreshTask = null;
+        }
+        if (!service.isDbAuthoritativeCrossServerEnabled()) return;
+        int intervalSeconds = service.getCrossServerRefreshIntervalSeconds();
+        if (intervalSeconds <= 0) return;
+        onlineAccountRefreshTask = getServer().getAsyncScheduler().runAtFixedRate(
+                this,
+                task -> service.refreshOnlineAccountsFromStorage(),
+                intervalSeconds,
+                intervalSeconds,
+                TimeUnit.SECONDS);
+    }
+
     private void startFastStats(DatabaseDialect dialect) {
         String storageBackend = dialect.name().toLowerCase(Locale.ROOT);
         String[] integrations = getServer().getPluginManager().getPlugin("PlaceholderAPI") == null
@@ -469,6 +490,9 @@ public class OpenEcoPlugin extends JavaPlugin {
         }
         if (accountCacheMaintenanceTask != null) {
             accountCacheMaintenanceTask.cancel();
+        }
+        if (onlineAccountRefreshTask != null) {
+            onlineAccountRefreshTask.cancel();
         }
         getServer().getServicesManager().unregisterAll(this);
         if (service != null) {

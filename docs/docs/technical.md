@@ -70,6 +70,7 @@ To eliminate lost updates across backends sharing MySQL, MariaDB, or PostgreSQL,
 - Transient deadlocks and serialization failures (`SQLState 40xxx`, including `40001` and PostgreSQL `40P01`, plus MySQL/MariaDB error `1213`) are retried up to 3 times with short jittered backoff.
 - Cancellable pre-events run on the dispatch thread using a fresh preview read before the DB transaction (if cancelled, no write occurs); all invariants are re-verified under `FOR UPDATE` inside the transaction. Post-events fire after commit, and local cache records update only when `committedVersion >= live.version`.
 - `/pay` and `/eco` mutations run asynchronously in this mode so remote DB latency does not stall the main tick thread (note that RCON replies are therefore not returned synchronously). `pay.cooldown-seconds` remains per-server in memory.
+- `/balance`, `/pay` confirmation previews (`previewTransfer`), and `/eco info` refresh directly from the database asynchronously before responding. In addition, an online-account version poller runs every `cross-server.refresh-interval-seconds` (default `2s`, `0` to disable) with one batched `SELECT id, version FROM accounts WHERE id IN (...)` query per backend (zero queries when no players are online), reloading only changed rows so PlaceholderAPI and synchronous `Vault` v1 reads converge without main-thread DB reads or requiring the Velocity proxy addon.
 
 Single-server deployments (`cross-server.enabled: false`) remain completely in-memory with periodic autosave and zero extra DB round-trips.
 

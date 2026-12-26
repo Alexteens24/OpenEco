@@ -79,6 +79,22 @@ public interface AccountRepository extends TransactionRepository {
         return Map.copyOf(result);
     }
 
+    default Map<UUID, Long> loadVersions(Collection<UUID> accountIds) throws SQLException {
+        java.util.LinkedHashMap<UUID, Long> versions = new java.util.LinkedHashMap<>();
+        for (UUID accountId : accountIds) {
+            loadAccount(accountId).ifPresent(record -> versions.put(accountId, record.getVersion()));
+        }
+        return Map.copyOf(versions);
+    }
+
+    default List<AccountRecord> loadAccounts(Collection<UUID> accountIds) throws SQLException {
+        java.util.ArrayList<AccountRecord> records = new java.util.ArrayList<>();
+        for (UUID accountId : accountIds) {
+            loadAccount(accountId).ifPresent(records::add);
+        }
+        return List.copyOf(records);
+    }
+
     default int countAccounts() throws SQLException {
         int count = 0;
         for (AccountRecord record : loadAll()) {

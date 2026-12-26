@@ -449,6 +449,75 @@ class CrossServerDbAuthoritativeIntegrationTest {
         }
     }
 
+    @Test
+    void previewTransferReadsFreshDbStateAndOnlinePollingRefreshesRemoteWritesRenamesAndTreasury() throws Exception {
+        String dbFile = tempDir.resolve("cross-stale-reads").toString();
+        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        AccountService serverA = new AccountService(repoA, Logger.getLogger("ServerA"), "server-a",
+                dbAuthoritativeConfig(true), event -> {});
+        AccountService serverB = new AccountService(repoB, Logger.getLogger("ServerB"), "server-b",
+                dbAuthoritativeConfig(true), event -> {});
+        try {
+            assertTrue(serverA.ensureTreasuryAccount());
+            UUID payer = UUID.randomUUID();
+            UUID receiver = UUID.randomUUID();
+            assertEquals(AccountService.CreateAccountStatus.CREATED, serverA.createAccountDetailed(payer, "PayerA"));
+            assertEquals(AccountService.CreateAccountStatus.CREATED, serverA.createAccountDetailed(receiver, "RecvB"));
+            assertTrue(serverA.deposit(payer, "openeco", new BigDecimal("100.00")).transactionSuccess());
+
+            // Pre-warm receiver and treasury on server B at 0.00 and mark receiver online.
+            assertEquals(0, serverB.getBalance(receiver, "openeco").compareTo(BigDecimal.ZERO));
+            assertEquals(0, serverB.getTreasuryBalance("openeco").compareTo(BigDecimal.ZERO));
+            serverB.markAccountOnline(receiver);
+
+            // Server A sends 10 (9 received, 1 tax) and /eco give 5 -> DB has 14.00 for receiver, 1.00 treasury.
+            assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("10.00")).isSuccess());
+            assertTrue(serverA.deposit(receiver, "openeco", new BigDecimal("5.00")).transactionSuccess());
+
+            // Before poll: server B RAM is still stale (0.00).
+            assertEquals(0, serverB.getBalance(receiver, "openeco").compareTo(BigDecimal.ZERO));
+
+            // previewTransfer MUST read fresh from DB so /pay with confirm-above does not fail with INSUFFICIENT_FUNDS.
+            var preview = serverB.previewTransfer(receiver, payer, "openeco", new BigDecimal("12.00"), false);
+            assertEquals(dev.alexisbinh.openeco.api.TransferPreviewResult.Status.ALLOWED, preview.status());
+            assertEquals(0, serverB.getBalance(receiver, "openeco").compareTo(new BigDecimal("14.00")));
+
+            // Rename + another taxed pay on server A, then online poll on server B picks up both + treasury.
+            assertEquals(AccountService.RenameAccountStatus.RENAMED, serverA.renameAccountDetailed(receiver, "RecvRenamed"));
+            assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("10.00")).isSuccess());
+            assertTrue(serverB.refreshOnlineAccountsFromStorage() >= 2);
+            assertEquals(0, serverB.getBalance(receiver, "openeco").compareTo(new BigDecimal("23.00")));
+            assertEquals(0, serverB.getTreasuryBalance("openeco").compareTo(new BigDecimal("2.00")));
+            assertTrue(serverB.findByName("RecvRenamed").isPresent());
+            assertEquals(0, serverB.refreshOnlineAccountsFromStorage(), "steady-state poll should reload nothing");
+
+            // Remote deletion removes the clean persisted record from server B on poll.
+            assertTrue(serverA.deleteAccount(receiver));
+            serverB.refreshOnlineAccountsFromStorage();
+            assertTrue(serverB.findByName("RecvRenamed").isEmpty());
+        } finally {
+            serverA.shutdown();
+            serverB.shutdown();
+            repoA.close();
+            repoB.close();
+        }
+    }
+
+    @Test
+    void configRejectsNegativeRefreshInterval() throws Exception {
+        String dbFile = tempDir.resolve("cross-poll-cfg").toString();
+        JdbcAccountRepository repo = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        try {
+            YamlConfiguration invalid = dbAuthoritativeConfig(false);
+            invalid.set("cross-server.refresh-interval-seconds", -1);
+            assertThrows(IllegalArgumentException.class,
+                    () -> new AccountService(repo, Logger.getLogger("PollCfg"), "poll-cfg", invalid, event -> {}));
+        } finally {
+            repo.close();
+        }
+    }
+
     private static int runPays(CountDownLatch start, AccountService service,
                                UUID from, UUID to, int count) throws InterruptedException {
         start.await();

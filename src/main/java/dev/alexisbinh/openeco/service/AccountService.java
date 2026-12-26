@@ -145,8 +145,10 @@ public class AccountService {
     private volatile EconomyConfigSnapshot config;
     private volatile boolean crossServerEnabled;
     private volatile CrossServerWriteMode crossServerWriteMode = CrossServerWriteMode.HANDOFF;
+    private volatile int crossServerRefreshIntervalSeconds = 2;
     private boolean crossServerModeInitialized;
     private final AtomicBoolean leaderboardRefreshRunning = new AtomicBoolean();
+    private final AtomicBoolean onlineAccountRefreshRunning = new AtomicBoolean();
     private final AtomicBoolean lazyLeaderboardDirty = new AtomicBoolean();
     private final AtomicLong accountIdentityVersion = new AtomicLong();
     private volatile boolean lazyAccountMode;
@@ -200,7 +202,8 @@ public class AccountService {
                 this::markLeaderboardDirty,
                 lazyAccountLoader::acquireAccountLease,
                 repository,
-                this::isDbAuthoritativeCrossServerEnabled);
+                this::isDbAuthoritativeCrossServerEnabled,
+                this::applyFreshRecordOrKeepCurrent);
         this.lifecycleManager = new AccountLifecycleManager(
                 repository,
                 accountRegistry,
@@ -263,6 +266,10 @@ public class AccountService {
         boolean requestedCrossServerEnabled = config.getBoolean("cross-server.enabled", false);
         CrossServerWriteMode requestedWriteMode = CrossServerWriteMode.parse(
                 config.getString("cross-server.write-mode", "handoff"));
+        int requestedRefreshIntervalSeconds = config.getInt("cross-server.refresh-interval-seconds", 2);
+        if (requestedRefreshIntervalSeconds < 0) {
+            throw new IllegalArgumentException("cross-server.refresh-interval-seconds must be 0 or greater");
+        }
         if (requestedWriteMode == CrossServerWriteMode.DB_AUTHORITATIVE && !requestedCrossServerEnabled) {
             throw new IllegalArgumentException(
                     "cross-server.write-mode=db-authoritative requires cross-server.enabled=true");
@@ -281,6 +288,7 @@ public class AccountService {
         }
         this.crossServerEnabled = requestedCrossServerEnabled;
         this.crossServerWriteMode = requestedWriteMode;
+        this.crossServerRefreshIntervalSeconds = requestedRefreshIntervalSeconds;
         this.crossServerModeInitialized = true;
         this.lazyAccountMode = requestedLazyMode;
         this.lazyCacheEnabled = requestedCacheEnabled;
@@ -305,6 +313,10 @@ public class AccountService {
 
     public boolean isDbAuthoritativeCrossServerEnabled() {
         return crossServerEnabled && crossServerWriteMode == CrossServerWriteMode.DB_AUTHORITATIVE;
+    }
+
+    public int getCrossServerRefreshIntervalSeconds() {
+        return crossServerRefreshIntervalSeconds;
     }
 
     public boolean isLazyAccountModeEnabled() {
@@ -1113,6 +1125,158 @@ public class AccountService {
      */
     public RefreshStatus refreshAccount(UUID id) {
         return syncCoordinator.refreshAccount(id);
+    }
+
+    /**
+     * Reads the latest account state from storage and updates the local cached record in place
+     * only if clean and not older than the cached version. Safe to call for online accounts in
+     * {@code db-authoritative} mode (unlike handoff refresh, does not defer on transient leases).
+     */
+    public Optional<AccountRecord> refreshAccountFromStorage(UUID id) {
+        Optional<AccountRecord> loaded;
+        try {
+            loaded = repository.loadAccount(id);
+        } catch (SQLException e) {
+            throw new OpenEcoApiException("Failed to load account " + id + " from storage", e);
+        }
+        if (loaded.isEmpty()) {
+            removeIfRemotelyDeleted(id);
+            return Optional.empty();
+        }
+        return Optional.of(applyFreshRecordOrKeepCurrent(loaded.get()));
+    }
+
+    /**
+     * Polls {@code accounts.version} in one batched primary-key query for online accounts (plus
+     * the treasury when enabled) and reloads only stale rows into the local cache.
+     *
+     * @return the number of cached records updated
+     */
+    public int refreshOnlineAccountsFromStorage() {
+        if (!isDbAuthoritativeCrossServerEnabled() || !onlineAccountRefreshRunning.compareAndSet(false, true)) {
+            return 0;
+        }
+        try {
+            List<UUID> candidates = new ArrayList<>(accountRegistry.getOnlineAccountIds());
+            if (candidates.isEmpty()) {
+                return 0;
+            }
+            if (isTreasuryTaxRoutingEnabled() && !candidates.contains(TREASURY_ACCOUNT_ID)) {
+                candidates.add(TREASURY_ACCOUNT_ID);
+            }
+            Map<UUID, Long> dbVersions;
+            try {
+                dbVersions = repository.loadVersions(candidates);
+            } catch (SQLException e) {
+                log.warning("Failed to poll cross-server account versions: " + e.getMessage());
+                return 0;
+            }
+
+            List<UUID> staleIds = new ArrayList<>();
+            for (UUID id : candidates) {
+                Long dbVersion = dbVersions.get(id);
+                if (dbVersion == null) {
+                    removeIfRemotelyDeleted(id);
+                    continue;
+                }
+                AccountRecord live = accountRegistry.getLiveRecord(id);
+                if (live == null) {
+                    continue;
+                }
+                if (!live.isDirty() && (!live.isPersisted() || dbVersion > live.getVersion())) {
+                    staleIds.add(id);
+                }
+            }
+            if (staleIds.isEmpty()) {
+                return 0;
+            }
+
+            List<AccountRecord> refreshed;
+            try {
+                refreshed = repository.loadAccounts(staleIds);
+            } catch (SQLException e) {
+                log.warning("Failed to refresh stale cross-server accounts: " + e.getMessage());
+                return 0;
+            }
+            int updated = 0;
+            for (AccountRecord fresh : refreshed) {
+                if (applyFreshRecordIfLive(fresh)) {
+                    updated++;
+                }
+            }
+            if (updated > 0) {
+                markAllLeaderboardsDirty();
+            }
+            return updated;
+        } finally {
+            onlineAccountRefreshRunning.set(false);
+        }
+    }
+
+    private AccountRecord applyFreshRecordOrKeepCurrent(AccountRecord fresh) {
+        alignLoadedRecordCurrencies(fresh, config);
+        synchronized (persistenceLock) {
+            synchronized (accountIdentityLock) {
+                AccountRecord live = accountRegistry.getLiveRecord(fresh.getId());
+                if (live == null) {
+                    return fresh;
+                }
+                synchronized (live) {
+                    String oldName = live.getLastKnownName();
+                    if (accountRegistry.refreshInPlaceIfNotStale(fresh)) {
+                        if (!oldName.equals(fresh.getLastKnownName())) {
+                            accountIdentityVersion.incrementAndGet();
+                            lazyAccountLoader.clearMissingName(AccountRegistry.normalizeName(fresh.getLastKnownName()));
+                        }
+                    }
+                    return live.snapshot();
+                }
+            }
+        }
+    }
+
+    private boolean applyFreshRecordIfLive(AccountRecord fresh) {
+        alignLoadedRecordCurrencies(fresh, config);
+        synchronized (persistenceLock) {
+            synchronized (accountIdentityLock) {
+                AccountRecord live = accountRegistry.getLiveRecord(fresh.getId());
+                if (live == null) {
+                    return false;
+                }
+                synchronized (live) {
+                    String oldName = live.getLastKnownName();
+                    if (!accountRegistry.refreshInPlaceIfNotStale(fresh)) {
+                        return false;
+                    }
+                    if (!oldName.equals(fresh.getLastKnownName())) {
+                        accountIdentityVersion.incrementAndGet();
+                        lazyAccountLoader.clearMissingName(AccountRegistry.normalizeName(fresh.getLastKnownName()));
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+
+    private void removeIfRemotelyDeleted(UUID id) {
+        synchronized (persistenceLock) {
+            synchronized (accountIdentityLock) {
+                AccountRecord live = accountRegistry.getLiveRecord(id);
+                if (live == null) {
+                    return;
+                }
+                synchronized (live) {
+                    if (!live.isPersisted() || live.isDirty() || accountRegistry.hasActiveLease(id)) {
+                        return;
+                    }
+                    if (accountRegistry.remove(id, live)) {
+                        accountIdentityVersion.incrementAndGet();
+                        lazyAccountLoader.markAccountMissingIfCaching(id);
+                        markAllLeaderboardsDirty();
+                    }
+                }
+            }
+        }
     }
 
     public void shutdown() {

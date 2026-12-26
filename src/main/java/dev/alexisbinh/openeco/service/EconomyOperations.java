@@ -57,6 +57,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 final class EconomyOperations {
 
@@ -69,6 +70,7 @@ final class EconomyOperations {
     private final Function<UUID, AccountLease> accountLoader;
     private final @Nullable AccountRepository repository;
     private final BooleanSupplier dbAuthoritativeSupplier;
+    private final UnaryOperator<AccountRecord> freshRecordApplier;
 
     EconomyOperations(AccountRegistry accountRegistry,
                       Supplier<EconomyConfigSnapshot> configSupplier,
@@ -78,7 +80,7 @@ final class EconomyOperations {
                       Consumer<String> leaderboardDirtyMarker,
                       Function<UUID, AccountLease> accountLoader) {
         this(accountRegistry, configSupplier, lastPayTime, transactionLogger, eventDispatcher,
-                leaderboardDirtyMarker, accountLoader, null, () -> false);
+                leaderboardDirtyMarker, accountLoader, null, () -> false, null);
     }
 
     EconomyOperations(AccountRegistry accountRegistry,
@@ -90,6 +92,20 @@ final class EconomyOperations {
                       Function<UUID, AccountLease> accountLoader,
                       @Nullable AccountRepository repository,
                       BooleanSupplier dbAuthoritativeSupplier) {
+        this(accountRegistry, configSupplier, lastPayTime, transactionLogger, eventDispatcher,
+                leaderboardDirtyMarker, accountLoader, repository, dbAuthoritativeSupplier, null);
+    }
+
+    EconomyOperations(AccountRegistry accountRegistry,
+                      Supplier<EconomyConfigSnapshot> configSupplier,
+                      Map<UUID, Long> lastPayTime,
+                      Consumer<TransactionEntry> transactionLogger,
+                      EventDispatcher eventDispatcher,
+                      Consumer<String> leaderboardDirtyMarker,
+                      Function<UUID, AccountLease> accountLoader,
+                      @Nullable AccountRepository repository,
+                      BooleanSupplier dbAuthoritativeSupplier,
+                      @Nullable UnaryOperator<AccountRecord> freshRecordApplier) {
         this.accountRegistry = accountRegistry;
         this.configSupplier = configSupplier;
         this.lastPayTime = lastPayTime;
@@ -99,6 +115,14 @@ final class EconomyOperations {
         this.accountLoader = accountLoader;
         this.repository = repository;
         this.dbAuthoritativeSupplier = dbAuthoritativeSupplier;
+        this.freshRecordApplier = freshRecordApplier != null ? freshRecordApplier : fresh -> {
+            AccountRecord live = accountRegistry.getLiveRecord(fresh.getId());
+            if (live != null) {
+                live.overwriteIfNotStale(fresh);
+                return live.snapshot();
+            }
+            return fresh;
+        };
     }
 
     private boolean isDbAuthoritative() {
@@ -634,6 +658,64 @@ final class EconomyOperations {
                     tax,
                     0,
                     minimumAmount);
+        }
+
+        if (isDbAuthoritative()) {
+            AccountRecord fromPreview = loadFreshPreview(fromId);
+            AccountRecord toPreview = loadFreshPreview(toId);
+            if (fromPreview == null || toPreview == null) {
+                return new TransferPreviewResult(
+                        TransferPreviewResult.Status.ACCOUNT_NOT_FOUND,
+                        scaled,
+                        received,
+                        tax,
+                        0,
+                        null);
+            }
+            if (fromPreview.isFrozen() || toPreview.isFrozen()) {
+                return new TransferPreviewResult(
+                        TransferPreviewResult.Status.FROZEN,
+                        scaled,
+                        received,
+                        tax,
+                        0,
+                        null);
+            }
+            if (toPreview.isPayBlocked() && !bypassPayToggle) {
+                return new TransferPreviewResult(
+                        TransferPreviewResult.Status.RECEIVER_BLOCKED,
+                        scaled,
+                        received,
+                        tax,
+                        0,
+                        null);
+            }
+            if (fromPreview.getBalance(currency.id()).compareTo(scaled) < 0) {
+                return new TransferPreviewResult(
+                        TransferPreviewResult.Status.INSUFFICIENT_FUNDS,
+                        scaled,
+                        received,
+                        tax,
+                        0,
+                        null);
+            }
+            BigDecimal toAfter = toPreview.getBalance(currency.id()).add(received);
+            if (exceedsBalanceLimit(toAfter, currency)) {
+                return new TransferPreviewResult(
+                        TransferPreviewResult.Status.BALANCE_LIMIT,
+                        scaled,
+                        received,
+                        tax,
+                        0,
+                        null);
+            }
+            return new TransferPreviewResult(
+                    TransferPreviewResult.Status.ALLOWED,
+                    scaled,
+                    received,
+                    tax,
+                    0,
+                    null);
         }
 
         try (LeasedAccounts accounts = requireAccounts(fromId, toId)) {
@@ -1530,12 +1612,7 @@ final class EconomyOperations {
             if (loaded.isEmpty()) {
                 return null;
             }
-            AccountRecord fresh = loaded.get();
-            AccountRecord live = accountRegistry.getLiveRecord(id);
-            if (live != null) {
-                live.overwriteIfNotStale(fresh);
-            }
-            return fresh;
+            return freshRecordApplier.apply(loaded.get());
         } catch (SQLException e) {
             throw new OpenEcoApiException("Failed to load account " + id + " from storage", e);
         }

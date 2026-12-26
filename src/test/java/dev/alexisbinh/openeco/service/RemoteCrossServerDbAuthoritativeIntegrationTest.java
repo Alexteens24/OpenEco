@@ -112,13 +112,21 @@ class RemoteCrossServerDbAuthoritativeIntegrationTest {
             assertTrue(repoA.loadAccount(target).orElseThrow().isFrozen(), dialect.name() + " frozen preserved");
             assertTrue(serverA.unfreezeAccount(target), dialect.name() + " unfreeze");
 
-            // 4. Rename and pay_blocked enforcement across servers
+            // 4. Online polling refreshes serverA's remote writes before serverB's own rename syncs the cache
+            serverB.markAccountOnline(target);
+            assertTrue(serverB.refreshOnlineAccountsFromStorage() >= 1, dialect.name() + " online poll");
+            assertEquals(0, serverB.getBalance(target, "openeco").compareTo(new BigDecimal("15.00")),
+                    dialect.name() + " polled balance");
+            assertEquals(0, serverB.refreshOnlineAccountsFromStorage(), dialect.name() + " steady poll");
             assertEquals(AccountService.RenameAccountStatus.RENAMED, serverB.renameAccountDetailed(target, "TargetNew"));
             assertEquals("TargetNew", repoA.loadAccount(target).orElseThrow().getLastKnownName(), dialect.name() + " rename");
             assertTrue(serverA.setPayBlocked(target, true), dialect.name() + " setPayBlocked true");
             assertEquals(PayResult.Status.RECEIVER_BLOCKED,
                     serverB.pay(payer, target, "openeco", new BigDecimal("1.00"), false).getStatus(),
                     dialect.name() + " blocked pay rejected");
+            assertEquals(dev.alexisbinh.openeco.api.TransferPreviewResult.Status.RECEIVER_BLOCKED,
+                    serverB.previewTransfer(payer, target, "openeco", new BigDecimal("1.00"), false).status(),
+                    dialect.name() + " previewTransfer fresh blocked check");
             assertTrue(serverB.pay(payer, target, "openeco", new BigDecimal("1.00"), true).isSuccess(),
                     dialect.name() + " bypass pay allowed");
             assertEquals(java.util.Optional.of(false), serverB.togglePayBlocked(target),

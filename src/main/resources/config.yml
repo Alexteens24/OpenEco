@@ -267,6 +267,12 @@ cross-server:
   # Requires a restart to take effect after changing.
   write-mode: handoff
 
+  # Seconds between lightweight batched accounts.version polls for online players (and the
+  # treasury account when tax-destination is treasury) in db-authoritative mode. Only rows whose
+  # version increased are reloaded into local RAM so PlaceholderAPI and Vault v1 reads stay fresh
+  # without requiring a proxy addon or player server switch. Set to 0 to disable polling.
+  refresh-interval-seconds: 2
+
 messages:
   no-permission: "<red>You don't have permission to do that."
   console-player-only: "<red>Console must specify a player name."

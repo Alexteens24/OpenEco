@@ -127,37 +127,43 @@ public class PayCommand implements TabExecutor {
                 : amount;
         if (confirmAbove != null && confirmAmount.compareTo(confirmAbove) >= 0
                 && !consumeConfirmation(payer.getUniqueId(), target.getId(), currencyId, confirmAmount)) {
-            TransferPreviewResult preview = service.previewTransfer(
-                    payer.getUniqueId(), target.getId(), currencyId, amount, bypassPayToggle);
-            if (!preview.isAllowed()) {
-                sendPreviewFailure(payer, target, currencyId, preview);
-                return true;
-            }
-            long now = System.currentTimeMillis();
-            pendingConfirmations.entrySet().removeIf(entry -> entry.getValue().expiresAt() < now);
-            pendingConfirmations.put(payer.getUniqueId(), new PendingConfirmation(
-                    target.getId(), currencyId, confirmAmount, now + service.getPayConfirmTimeoutMs()));
+            String finalCurrencyId = currencyId;
+            String explicitCurrencyArg = args.length == 3 ? args[2] : null;
+            runMutation(payer, () -> {
+                TransferPreviewResult preview = service.previewTransfer(
+                        payer.getUniqueId(), target.getId(), finalCurrencyId, amount, bypassPayToggle);
+                dispatchPlayerReply(payer, () -> {
+                    if (!preview.isAllowed()) {
+                        sendPreviewFailure(payer, target, finalCurrencyId, preview);
+                        return;
+                    }
+                    long now = System.currentTimeMillis();
+                    pendingConfirmations.entrySet().removeIf(entry -> entry.getValue().expiresAt() < now);
+                    pendingConfirmations.put(payer.getUniqueId(), new PendingConfirmation(
+                            target.getId(), finalCurrencyId, confirmAmount, now + service.getPayConfirmTimeoutMs()));
 
-            String clickCommand = args.length == 3
-                    ? CommandRefs.runCommand(plugin, command.getName(),
-                            target.getLastKnownName(), amount.toPlainString(), args[2])
-                    : CommandRefs.runCommand(plugin, command.getName(),
-                            target.getLastKnownName(), amount.toPlainString());
-            long timeoutSeconds = Math.max(1L, service.getPayConfirmTimeoutMs() / 1000L);
-            if (uiRouter != null && uiRouter.showPayConfirmation(payer, confirmPanel(
-                    target.getLastKnownName(), currencyId, preview, timeoutSeconds, clickCommand))) {
-                return true;
-            }
+                    String clickCommand = explicitCurrencyArg != null
+                            ? CommandRefs.runCommand(plugin, command.getName(),
+                                    target.getLastKnownName(), amount.toPlainString(), explicitCurrencyArg)
+                            : CommandRefs.runCommand(plugin, command.getName(),
+                                    target.getLastKnownName(), amount.toPlainString());
+                    long timeoutSeconds = Math.max(1L, service.getPayConfirmTimeoutMs() / 1000L);
+                    if (uiRouter != null && uiRouter.showPayConfirmation(payer, confirmPanel(
+                            target.getLastKnownName(), finalCurrencyId, preview, timeoutSeconds, clickCommand))) {
+                        return;
+                    }
 
-            Component confirm = Component.text("[Confirm]", NamedTextColor.GREEN, TextDecoration.BOLD)
-                    .clickEvent(ClickEvent.runCommand(clickCommand))
-                    .hoverEvent(HoverEvent.showText(Component.text("Click to confirm this payment")));
-            messages.send(payer, "pay-confirm-required",
-                    Placeholder.unparsed("player", target.getLastKnownName()),
-                    Placeholder.unparsed("amount", service.format(preview.sent(), currencyId)),
-                    Placeholder.unparsed("received", service.format(preview.received(), currencyId)),
-                    Placeholder.unparsed("seconds", String.valueOf(timeoutSeconds)),
-                    Placeholder.component("confirm", confirm));
+                    Component confirm = Component.text("[Confirm]", NamedTextColor.GREEN, TextDecoration.BOLD)
+                            .clickEvent(ClickEvent.runCommand(clickCommand))
+                            .hoverEvent(HoverEvent.showText(Component.text("Click to confirm this payment")));
+                    messages.send(payer, "pay-confirm-required",
+                            Placeholder.unparsed("player", target.getLastKnownName()),
+                            Placeholder.unparsed("amount", service.format(preview.sent(), finalCurrencyId)),
+                            Placeholder.unparsed("received", service.format(preview.received(), finalCurrencyId)),
+                            Placeholder.unparsed("seconds", String.valueOf(timeoutSeconds)),
+                            Placeholder.component("confirm", confirm));
+                });
+            });
             return true;
         }
 
@@ -217,9 +223,21 @@ public class PayCommand implements TabExecutor {
                 action.run();
             } catch (RuntimeException error) {
                 plugin.getLogger().warning("Async /pay failed: " + error.getMessage());
-                messages.send(sender, "storage-error");
+                dispatchPlayerReply(sender, () -> messages.send(sender, "storage-error"));
             }
         });
+    }
+
+    private void dispatchPlayerReply(CommandSender sender, Runnable reply) {
+        if (plugin == null || !service.isDbAuthoritativeCrossServerEnabled() || plugin.getServer().isPrimaryThread()) {
+            reply.run();
+            return;
+        }
+        if (sender instanceof Player player) {
+            player.getScheduler().run(plugin, task -> reply.run(), () -> { });
+            return;
+        }
+        plugin.getServer().getGlobalRegionScheduler().run(plugin, task -> reply.run());
     }
 
     private boolean consumeConfirmation(UUID payerId, UUID targetId, String currencyId, BigDecimal amount) {

@@ -180,6 +180,29 @@ final class AccountRegistry {
         return true;
     }
 
+    boolean refreshInPlaceIfNotStale(AccountRecord freshRecord) {
+        AccountRecord live = accounts.get(freshRecord.getId());
+        if (live == null) {
+            return false;
+        }
+
+        String newKey = normalizeName(freshRecord.getLastKnownName());
+        UUID owner = nameIndex.get(newKey);
+        if (owner != null && !owner.equals(freshRecord.getId())) {
+            return false;
+        }
+
+        String oldKey = normalizeName(live.getLastKnownName());
+        if (!live.overwriteIfNotStale(freshRecord)) {
+            return false;
+        }
+        nameIndex.put(newKey, freshRecord.getId());
+        if (!oldKey.equals(newKey)) {
+            nameIndex.remove(oldKey, freshRecord.getId());
+        }
+        return true;
+    }
+
     void restore(AccountRecord record) {
         accounts.put(record.getId(), record);
         nameIndex.put(normalizeName(record.getLastKnownName()), record.getId());
@@ -250,6 +273,10 @@ final class AccountRegistry {
     void markOffline(UUID id) {
         onlineAccounts.remove(id);
         if (accounts.containsKey(id)) touch(id);
+    }
+
+    List<UUID> getOnlineAccountIds() {
+        return List.copyOf(onlineAccounts);
     }
 
     List<String> getCachedAccountNames() {

@@ -539,34 +539,46 @@ public class EcoCommand implements TabExecutor {
         }
         AccountRecord target = optTarget.get();
         List<String> currencyIds = new ArrayList<>(service.getCurrencyIds());
-        Map<String, BigDecimal> balances = new LinkedHashMap<>();
-        for (String currencyId : currencyIds) {
-            balances.put(currencyId, target.getBalance(currencyId));
-        }
+        boolean runAsync = service.isLazyAccountModeEnabled() || service.isDbAuthoritativeCrossServerEnabled();
         Runnable loadAndReply = () -> {
             try {
-                long lastSeen = service.loadLastSeen(target.getId());
-                int txCount = service.countAllTransactions(target.getId());
+                AccountRecord displayTarget = target;
+                if (service.isDbAuthoritativeCrossServerEnabled()) {
+                    var refreshed = service.refreshAccountFromStorage(target.getId());
+                    if (refreshed.isEmpty()) {
+                        dispatchReply(sender, () -> messages.send(sender, "account-not-found",
+                                Placeholder.unparsed("player", target.getLastKnownName())), runAsync);
+                        return;
+                    }
+                    displayTarget = refreshed.get();
+                }
+                Map<String, BigDecimal> balances = new LinkedHashMap<>();
+                for (String currencyId : currencyIds) {
+                    balances.put(currencyId, displayTarget.getBalance(currencyId));
+                }
+                long lastSeen = service.loadLastSeen(displayTarget.getId());
+                int txCount = service.countAllTransactions(displayTarget.getId());
                 String lastSeenText = lastSeen > 0L
                         ? LAST_SEEN_FORMAT.format(Instant.ofEpochMilli(lastSeen))
                         : "Never";
+                AccountRecord finalTarget = displayTarget;
                 dispatchReply(sender, () -> {
                     messages.sendOrDefault(sender, "eco-info-header",
                             "<gold><bold>--- Account Info: <player> ---</bold></gold>",
-                            Placeholder.unparsed("player", target.getLastKnownName()));
+                            Placeholder.unparsed("player", finalTarget.getLastKnownName()));
                     messages.sendOrDefault(sender, "eco-info-uuid",
                             "<gray>UUID: <white><uuid>",
-                            Placeholder.unparsed("uuid", target.getId().toString()));
-                    if (target.isSystemAccount()) {
+                            Placeholder.unparsed("uuid", finalTarget.getId().toString()));
+                    if (finalTarget.isSystemAccount()) {
                         messages.sendOrDefault(sender, "eco-info-system",
                                 "<gray>Type: <aqua>System account");
                     }
                     messages.sendOrDefault(sender, "eco-info-frozen",
                             "<gray>Frozen: <white><status>",
-                            Placeholder.unparsed("status", target.isFrozen() ? "Yes" : "No"));
+                            Placeholder.unparsed("status", finalTarget.isFrozen() ? "Yes" : "No"));
                     messages.sendOrDefault(sender, "eco-info-accepting-pay",
                             "<gray>Accepting /pay: <white><status>",
-                            Placeholder.unparsed("status", target.isPayBlocked() ? "No" : "Yes"));
+                            Placeholder.unparsed("status", finalTarget.isPayBlocked() ? "No" : "Yes"));
                     messages.sendOrDefault(sender, "eco-info-last-seen",
                             "<gray>Last seen: <white><last_seen>",
                             Placeholder.unparsed("last_seen", lastSeenText));
@@ -580,13 +592,13 @@ public class EcoCommand implements TabExecutor {
                                 Placeholder.unparsed("balance", service.format(entry.getValue(), entry.getKey())),
                                 Placeholder.unparsed("short", service.formatShort(entry.getValue(), entry.getKey())));
                     }
-                });
+                }, runAsync);
             } catch (SQLException | RuntimeException e) {
                 plugin.getLogger().warning("Failed to load account info for " + target.getId() + ": " + e.getMessage());
-                dispatchReply(sender, () -> messages.send(sender, "storage-error"));
+                dispatchReply(sender, () -> messages.send(sender, "storage-error"), runAsync);
             }
         };
-        if (service.isLazyAccountModeEnabled()) {
+        if (runAsync) {
             plugin.getServer().getAsyncScheduler().runNow(plugin, task -> loadAndReply.run());
         } else {
             loadAndReply.run();
@@ -595,7 +607,11 @@ public class EcoCommand implements TabExecutor {
     }
 
     private void dispatchReply(CommandSender sender, Runnable reply) {
-        if (!service.isLazyAccountModeEnabled()) {
+        dispatchReply(sender, reply, service.isLazyAccountModeEnabled());
+    }
+
+    private void dispatchReply(CommandSender sender, Runnable reply, boolean runAsync) {
+        if (!runAsync) {
             reply.run();
             return;
         }

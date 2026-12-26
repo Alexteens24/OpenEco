@@ -30,9 +30,11 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 public class BalanceCommand implements TabExecutor {
 
@@ -125,15 +127,44 @@ public class BalanceCommand implements TabExecutor {
             return true;
         }
         var account = optAccount.get();
+        showOtherBalance(sender, account, targetName, currencyId);
+        return true;
+    }
+
+    private void showOtherBalance(CommandSender sender, dev.alexisbinh.openeco.model.AccountRecord account,
+                                  String requestedName, String currencyId) {
+        if (!shouldRefreshAsync()) {
+            sendOtherBalanceReply(sender, account, currencyId);
+            return;
+        }
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            try {
+                Optional<dev.alexisbinh.openeco.model.AccountRecord> fresh =
+                        service.refreshAccountFromStorage(account.getId());
+                dispatchReply(sender, () -> {
+                    if (fresh.isEmpty()) {
+                        messages.send(sender, "account-not-found", Placeholder.unparsed("player", requestedName));
+                        return;
+                    }
+                    sendOtherBalanceReply(sender, fresh.get(), currencyId);
+                });
+            } catch (RuntimeException error) {
+                plugin.getLogger().warning("Async /balance lookup failed: " + error.getMessage());
+                dispatchReply(sender, () -> messages.send(sender, "storage-error"));
+            }
+        });
+    }
+
+    private void sendOtherBalanceReply(CommandSender sender, dev.alexisbinh.openeco.model.AccountRecord account,
+                                       String currencyId) {
         String bal = service.format(account.getBalance(currencyId), currencyId);
         if (sender instanceof Player player && uiRouter != null
                 && uiRouter.showBalance(player, otherPanel(account.getLastKnownName(), bal))) {
-            return true;
+            return;
         }
         messages.send(sender, "balance-other",
                 Placeholder.unparsed("player", account.getLastKnownName()),
                 Placeholder.unparsed("balance", bal));
-        return true;
     }
 
     private void showSelfBalance(Player player, String currencyId) {
@@ -141,11 +172,45 @@ public class BalanceCommand implements TabExecutor {
             messages.send(player, "no-permission");
             return;
         }
-        String bal = service.format(service.getBalance(player.getUniqueId(), currencyId), currencyId);
+        if (!shouldRefreshAsync()) {
+            sendSelfBalanceReply(player, service.getBalance(player.getUniqueId(), currencyId), currencyId);
+            return;
+        }
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            try {
+                BigDecimal balance = service.refreshAccountFromStorage(player.getUniqueId())
+                        .map(record -> record.getBalance(currencyId))
+                        .orElse(BigDecimal.ZERO);
+                dispatchReply(player, () -> sendSelfBalanceReply(player, balance, currencyId));
+            } catch (RuntimeException error) {
+                plugin.getLogger().warning("Async /balance failed: " + error.getMessage());
+                dispatchReply(player, () -> messages.send(player, "storage-error"));
+            }
+        });
+    }
+
+    private void sendSelfBalanceReply(Player player, BigDecimal balance, String currencyId) {
+        String bal = service.format(balance, currencyId);
         if (uiRouter != null && uiRouter.showBalance(player, selfPanel(player, bal))) {
             return;
         }
         messages.send(player, "balance-self", Placeholder.unparsed("balance", bal));
+    }
+
+    private boolean shouldRefreshAsync() {
+        return plugin != null && service.isDbAuthoritativeCrossServerEnabled() && plugin.getServer().isPrimaryThread();
+    }
+
+    private void dispatchReply(CommandSender sender, Runnable reply) {
+        if (plugin == null) {
+            reply.run();
+            return;
+        }
+        if (sender instanceof Player player) {
+            player.getScheduler().run(plugin, task -> reply.run(), () -> { });
+            return;
+        }
+        plugin.getServer().getGlobalRegionScheduler().run(plugin, task -> reply.run());
     }
 
     private BalancePanel selfPanel(Player player, String bal) {

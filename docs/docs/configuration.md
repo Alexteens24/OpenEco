@@ -369,7 +369,11 @@ Enable cross-server sync against a shared remote database. Requires MySQL, Maria
 <ConfigProperty name="write-mode" value="handoff" type="string">
 Write strategy when `cross-server.enabled` is `true`. **Restart required.**
 - `handoff` *(default)*: in-memory updates flushed on quit/autosave (last-writer-wins; assumes one active authority per account).
-- `db-authoritative`: opt-in transactional mode using `SELECT ... FOR UPDATE`, targeted single-currency updates, tail-end delta increments for `Server-Treasury` tax credits, and `accounts.version` checks. Prevents lost updates across servers (including `/eco give`, offline `/pay`, `Vault`/`OpenEcoApi`, and treasury tax) at the cost of one preview read plus one DB transaction per write. Commands run asynchronously in this mode; synchronous third-party `Vault` v1 calls on the main thread incur DB latency.
+- `db-authoritative`: opt-in transactional mode using `SELECT ... FOR UPDATE`, targeted single-currency updates, tail-end delta increments for `Server-Treasury` tax credits, and `accounts.version` checks. Prevents lost updates across servers (including `/eco give`, offline `/pay`, `Vault`/`OpenEcoApi`, and treasury tax) at the cost of one preview read plus one DB transaction per write. `/balance`, `/pay` confirmation previews, and `/eco info` refresh directly from the DB asynchronously; commands run asynchronously in this mode, while synchronous third-party `Vault` v1 calls on the main thread incur DB latency on writes.
+</ConfigProperty>
+
+<ConfigProperty name="refresh-interval-seconds" value="2" type="number">
+Seconds between lightweight batched `accounts.version` polls for online players (and `Server-Treasury` when `pay.tax-destination: treasury`) when `write-mode: db-authoritative`. Only accounts whose version changed are reloaded into local RAM, keeping PlaceholderAPI and `Vault` v1 reads fresh without requiring the Velocity proxy addon. Set to `0` to disable polling. Applies on `/eco reload`.
 </ConfigProperty>
 
 </ConfigGroup>
@@ -486,6 +490,7 @@ commands:
 cross-server:
   enabled: false
   write-mode: handoff
+  refresh-interval-seconds: 2
 ```
 
 See [Production guide](/docs/production) for recommended starting values on live servers.
