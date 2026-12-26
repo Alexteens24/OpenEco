@@ -49,11 +49,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Set up Java 21
+      - name: Set up Java 25
         uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v6.5.0
@@ -139,11 +139,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Set up Java 21
+      - name: Set up Java 25
         uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v6.5.0
@@ -154,4 +154,4 @@ jobs:
       - name: Test remote storage operations
         env:
           OPEN_ECO_REMOTE_TESTS: 'true'
-        run: ./gradlew --no-daemon :test --tests '*RemoteAccountScanIntegrationTest' --tests '*RemoteTransactionsSchemaIntegrationTest'
+        run: ./gradlew --no-daemon :test --tests '*RemoteAccountScanIntegrationTest' --tests '*RemoteTransactionsSchemaIntegrationTest' --tests '*RemoteCrossServerDbAuthoritativeIntegrationTest'

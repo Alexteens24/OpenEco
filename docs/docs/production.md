@@ -19,8 +19,8 @@ Use OpenEco when you want a single-server-first economy for Paper or Folia, with
 
 ## Before you launch
 
-1. Install Java 21.
-2. Install Paper 1.20.5+ or Folia 1.21+.
+1. Install Java 25.
+2. Install Paper 1.21+ or Folia 1.21+.
 3. Install Vault or VaultUnlocked.
 4. Start once so `plugins/openeco/config.yml` is created.
 5. Review storage, autosave, pay, history retention, and messages.

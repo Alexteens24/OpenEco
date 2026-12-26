@@ -90,6 +90,6 @@ class OpenEcoEnhancementsPluginTest {
             descriptor.loadFromString(new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
         }
         org.junit.jupiter.api.Assertions.assertTrue(descriptor.getBoolean("folia-supported"));
-        org.junit.jupiter.api.Assertions.assertEquals("1.20", descriptor.getString("api-version"));
+        org.junit.jupiter.api.Assertions.assertEquals("1.21", descriptor.getString("api-version"));
     }
 }

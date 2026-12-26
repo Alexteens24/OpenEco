@@ -14,22 +14,8 @@
  * limitations under the License.
  */
 
-import org.gradle.api.artifacts.ComponentMetadataContext
-import org.gradle.api.artifacts.ComponentMetadataRule
 import org.gradle.api.artifacts.ExternalModuleDependency
-import org.gradle.api.attributes.java.TargetJvmVersion
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
-
-// VaultUnlocked 2.20.0 module metadata declares jvmCompatibility=25 — patch it back to 21
-abstract class VaultJvmFix : ComponentMetadataRule {
-    override fun execute(ctx: ComponentMetadataContext) {
-        ctx.details.allVariants {
-            attributes {
-                attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 21)
-            }
-        }
-    }
-}
 
 plugins {
     java
@@ -48,7 +34,7 @@ allprojects {
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
+        languageVersion = JavaLanguageVersion.of(25)
     }
 }
 
@@ -61,7 +47,7 @@ repositories {
 
 dependencies {
     api(project(":api"))
-    compileOnly("io.papermc.paper:paper-api:1.21.7-R0.1-SNAPSHOT")
+    compileOnly("io.papermc.paper:paper-api:26.3.build.278-stable")
     compileOnly("net.milkbowl.vault:VaultUnlockedAPI:2.21")
     compileOnly("me.clip:placeholderapi:2.12.3")
     compileOnly("org.xerial:sqlite-jdbc:3.55.0.0")
@@ -81,7 +67,7 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter-api")
     testImplementation("org.junit.jupiter:junit-jupiter-params")
     testImplementation("org.mockito:mockito-junit-jupiter:5.25.0")
-    testImplementation("io.papermc.paper:paper-api:1.21.7-R0.1-SNAPSHOT")
+    testImplementation("io.papermc.paper:paper-api:26.3.build.278-stable")
     testImplementation("net.milkbowl.vault:VaultUnlockedAPI:2.21")
     testImplementation("me.clip:placeholderapi:2.12.3")
     testImplementation("com.zaxxer:HikariCP:7.1.0")
@@ -92,10 +78,6 @@ dependencies {
     testRuntimeOnly("org.xerial:sqlite-jdbc:3.55.0.0")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
-
-    components {
-        withModule<VaultJvmFix>("net.milkbowl.vault:VaultUnlockedAPI")
-    }
 }
 
 // Paper resolves these coordinates at runtime via OpenEcoLoader, while the build uses compileOnly.

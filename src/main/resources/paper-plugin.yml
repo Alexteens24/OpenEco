@@ -16,7 +16,7 @@ name: openeco
 version: "${version}"
 main: dev.alexisbinh.openeco.OpenEcoPlugin
 description: "Just a simple economy plugin"
-api-version: '1.20'
+api-version: '1.21'
 authors:
   - alexisbinh
 folia-supported: true

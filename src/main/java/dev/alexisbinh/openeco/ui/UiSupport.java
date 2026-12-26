@@ -20,7 +20,7 @@ import org.jetbrains.annotations.Nullable;
 
 /**
  * Detects whether the runtime ships the Paper Dialog API (Paper/Folia 1.21.7+).
- * The plugin compiles against 1.21.7 but must still load on 1.20.5+.
+ * The plugin compiles against the latest stable Paper API (26.x) but must still load on 1.21+.
  */
 public final class UiSupport {
 

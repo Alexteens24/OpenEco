@@ -231,7 +231,7 @@ class CommandConfiguratorTest {
     }
 
     @Test
-    void bridgeDelegatesExecutionAndSuggestions() {
+    void bridgeDelegatesExecutionAndSuggestions() throws Exception {
         CommandSender sender = mock(CommandSender.class);
         CommandSourceStack source = mock(CommandSourceStack.class);
         when(source.getSender()).thenReturn(sender);

@@ -42,8 +42,8 @@ Output paths:
 
 | Requirement | Notes |
 |---|---|
-| Java 21 | Server and build toolchain |
-| Paper 1.20.5+ or Folia 1.21+ | Paper plugin (`paper-plugin.yml`); Spigot is not supported |
+| Java 25 | Server and build toolchain |
+| Paper 1.21+ or Folia 1.21+ | Paper plugin (`paper-plugin.yml`); Spigot is not supported |
 | Vault or VaultUnlocked | Hard dependency — plugin name must be `Vault` |
 | PlaceholderAPI | Optional — placeholders register automatically |
 

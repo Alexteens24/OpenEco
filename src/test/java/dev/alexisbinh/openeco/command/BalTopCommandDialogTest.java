@@ -209,9 +209,9 @@ class BalTopCommandDialogTest {
     }
 
     private static void collect(Component component, List<String> out) {
-        ClickEvent click = component.clickEvent();
-        if (click != null) {
-            out.add(click.value());
+        ClickEvent<?> click = component.clickEvent();
+        if (click != null && click.payload() instanceof ClickEvent.Payload.Text text) {
+            out.add(text.value());
         }
         for (Component child : component.children()) {
             collect(child, out);

@@ -71,9 +71,15 @@ updates:
         update-types:
           - "major"
     ignore:
-      # Paper/Velocity API versions are bumped manually with server targets.
-      - dependency-name: "io.papermc.paper:paper-api"
+      # Velocity API versions are bumped manually with proxy targets.
       - dependency-name: "com.velocitypowered:velocity-api"
+      # Keep paper-api updates on stable builds only.
+      - dependency-name: "io.papermc.paper:paper-api"
+        versions:
+          - "*-alpha*"
+          - "*-beta*"
+          - "*-rc*"
+          - "*-RC*"
       # Soft dependencies: allow patch/minor, skip noisy major bumps.
       - dependency-name: "net.milkbowl.vault:VaultUnlockedAPI"
         update-types:

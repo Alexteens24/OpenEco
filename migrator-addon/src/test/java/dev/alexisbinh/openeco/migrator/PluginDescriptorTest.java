@@ -36,6 +36,6 @@ class PluginDescriptorTest {
             descriptor.loadFromString(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
         }
         assertTrue(descriptor.getBoolean("folia-supported"));
-        assertEquals("1.20", descriptor.getString("api-version"));
+        assertEquals("1.21", descriptor.getString("api-version"));
     }
 }

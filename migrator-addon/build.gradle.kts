@@ -23,7 +23,7 @@ version = rootProject.version
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
+        languageVersion = JavaLanguageVersion.of(25)
     }
 }
 
@@ -35,14 +35,14 @@ repositories {
 
 dependencies {
     compileOnly(project(":api"))
-    compileOnly("io.papermc.paper:paper-api:1.21.7-R0.1-SNAPSHOT")
+    compileOnly("io.papermc.paper:paper-api:26.3.build.278-stable")
     compileOnly("net.milkbowl.vault:VaultUnlockedAPI:2.21")
 
     testImplementation(project(":"))
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter-api")
     testImplementation("org.mockito:mockito-junit-jupiter:5.25.0")
-    testImplementation("io.papermc.paper:paper-api:1.21.7-R0.1-SNAPSHOT")
+    testImplementation("io.papermc.paper:paper-api:26.3.build.278-stable")
     testImplementation("org.xerial:sqlite-jdbc:3.55.0.0")
     testImplementation("com.zaxxer:HikariCP:7.1.0")
     testRuntimeOnly("com.h2database:h2:2.5.252")

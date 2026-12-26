@@ -28,8 +28,8 @@ Account state lives in memory for fast reads and writes. JDBC persistence handle
 
 ## Requirements
 
-- Java 21
-- Paper 1.20.5+ or Folia 1.21+
+- Java 25
+- Paper 1.21+ or Folia 1.21+
 - [Vault](https://www.spigotmc.org/resources/vault.34315/) or [VaultUnlocked](https://github.com/TheNewEconomy/VaultUnlocked) (hard dependency; the plugin name must be `Vault`)
 - [PlaceholderAPI](https://placeholderapi.com/) (optional)
 

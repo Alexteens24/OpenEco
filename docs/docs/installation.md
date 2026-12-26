@@ -6,8 +6,8 @@ This guide walks through a standard single-server install. For proxy networks, s
 
 ### 1. Install dependencies
 
-1. Run **Java 21** on your server.
-2. Install **Paper 1.20.5+** or **Folia 1.21+**.
+1. Run **Java 25** on your server.
+2. Install **Paper 1.21+** or **Folia 1.21+**.
 3. Install **Vault** or **VaultUnlocked** in `plugins/`.
 4. Install **PlaceholderAPI** if you want placeholders (optional).
 
