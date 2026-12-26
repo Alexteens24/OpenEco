@@ -140,7 +140,8 @@ public final class AtomicEconomyOperations {
             BigDecimal tax,
             @Nullable BigDecimal maxBalance,
             long timestampMs,
-            boolean bypassPayToggle
+            boolean bypassPayToggle,
+            @Nullable String expectedRecipientName
     ) {}
 
     public record PayOutcome(

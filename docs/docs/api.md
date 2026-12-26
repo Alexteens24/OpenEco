@@ -111,6 +111,8 @@ OpenEco uses result objects for normal business-rule failures (insufficient fund
 
 `getBalance` returns `0` when the account does not exist. `CANCELLED` means another plugin cancelled the Bukkit event. `convertCurrency` applies both legs atomically inside a single account lock and returns `ExchangeResult`.
 
+The tagged `deposit` overload trims `source` and treats blank tags as absent. A tag longer than 64 characters after trimming raises `IllegalArgumentException` before the balance or history changes.
+
 ## Transfers
 
 | Method | Result | Purpose |

@@ -83,6 +83,9 @@ public interface OpenEcoApi {
      * Deposits {@code amount} and records {@code source} on the resulting transaction entry,
      * so integrations such as interest can be recognised in player history.
      *
+     * Blank tags are treated as absent. The trimmed tag must fit
+     * {@link TransactionMetadata#SOURCE_MAX_LENGTH} characters.
+     *
      * <p>The default ignores the tag for implementations that predate it.
      */
     default BalanceChangeResult deposit(UUID accountId, String currencyId, BigDecimal amount, String source) {

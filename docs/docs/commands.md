@@ -101,7 +101,7 @@ Economy plugin import requires the **OpenEcoMigrator** addon. Storage migration 
 ### OpenEcoEnhancements
 
 <CommandRow commands="/exchange" permission="openeco.enhancements.exchange">
-Exchange one currency for another at a configured rate. Usage: <code>/exchange &lt;amount&gt; &lt;from&gt; &lt;to&gt;</code>
+Exchange one currency for another at a configured rate. The amount received after fees rounds down to the target currency’s precision. If it rounds to zero, the exchange is rejected before any debit. Usage: <code>/exchange &lt;amount&gt; &lt;from&gt; &lt;to&gt;</code>
 </CommandRow>
 
 ### OpenEco Proxy (Velocity)

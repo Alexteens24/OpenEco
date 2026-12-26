@@ -134,7 +134,8 @@ final class AccountLifecycleManager {
             return AccountService.CreateAccountStatus.INVALID_NAME;
         }
 
-        boolean lazyMode = lazyAccountModeSupplier.getAsBoolean();
+        // DB-authoritative mutations read the row immediately, including for eager API-created accounts.
+        boolean persistImmediately = lazyAccountModeSupplier.getAsBoolean() || dbAuthoritativeSupplier.getAsBoolean();
         AccountCreateEvent createdEvent;
 
         // Serialize create/rename/delete on lifecycleLock so lazy JDBC uniqueness checks and
@@ -143,7 +144,7 @@ final class AccountLifecycleManager {
             if (accountLoader.getOrLoadLiveRecord(id) != null) {
                 return AccountService.CreateAccountStatus.ALREADY_EXISTS;
             }
-            if (isNameClaimedByAnotherIncludingPersistence(id, validatedName, lazyMode)) {
+            if (isNameClaimedByAnotherIncludingPersistence(id, validatedName, persistImmediately)) {
                 return AccountService.CreateAccountStatus.NAME_IN_USE;
             }
             EconomyConfigSnapshot currentConfig = configSupplier.get();
@@ -163,20 +164,21 @@ final class AccountLifecycleManager {
                     now,
                     now,
                     systemAccount);
-            record.markDirty();
-            if (lazyMode) {
+            if (persistImmediately) {
                 try {
                     if (!repository.insertAccount(record.snapshot())) {
                         return AccountService.CreateAccountStatus.NAME_IN_USE;
                     }
-                    record.clearDirty();
+                    record.markPersisted(record.getVersion());
                 } catch (SQLException e) {
                     throw new OpenEcoApiException("Failed to create account", e);
                 }
+            } else {
+                record.markDirty();
             }
             synchronized (persistenceLock) {
                 synchronized (accountIdentityLock) {
-                    if (lazyMode && accountRegistry.getLiveRecord(id) != null) {
+                    if (persistImmediately && accountRegistry.getLiveRecord(id) != null) {
                         // A concurrent cold reader loaded the row we just inserted; keep the live
                         // instance so any concurrent in-memory updates on it are preserved.
                         accountIdentityVersion.incrementAndGet();
@@ -317,12 +319,15 @@ final class AccountLifecycleManager {
                     default -> AccountService.RenameAccountStatus.CANCELLED;
                 };
             }
+            AccountRecord live = accountRegistry.preparePartialUpdate(id, outcome.newVersion());
             synchronized (persistenceLock) {
                 synchronized (accountIdentityLock) {
-                    AccountRecord live = accountRegistry.getLiveRecord(id);
-                    if (live != null && (!live.isPersisted() || outcome.newVersion() >= live.getVersion())) {
-                        accountRegistry.rename(live, validatedName);
-                        live.applyCommittedName(validatedName, outcome.newVersion(), outcome.updatedAt());
+                    if (live != null && accountRegistry.isLive(id, live)) {
+                        synchronized (live) {
+                            if (outcome.newVersion() > live.getVersion() && accountRegistry.rename(live, validatedName)) {
+                                live.applyCommittedName(validatedName, outcome.newVersion(), outcome.updatedAt());
+                            }
+                        }
                     }
                     accountIdentityVersion.incrementAndGet();
                     accountLoader.clearMissingName(AccountRegistry.normalizeName(validatedName));
@@ -499,11 +504,11 @@ final class AccountLifecycleManager {
         return AccountService.DeleteAccountStatus.DELETED;
     }
 
-    private boolean isNameClaimedByAnotherIncludingPersistence(UUID id, String name, boolean lazyMode) {
+    private boolean isNameClaimedByAnotherIncludingPersistence(UUID id, String name, boolean checkStorage) {
         if (accountRegistry.isNameClaimedByAnother(id, name)) {
             return true;
         }
-        if (!lazyMode) {
+        if (!checkStorage) {
             return false;
         }
         try {

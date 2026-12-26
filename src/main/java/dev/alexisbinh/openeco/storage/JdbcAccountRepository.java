@@ -1138,7 +1138,10 @@ public class JdbcAccountRepository implements AccountRepository {
             Map<UUID, LockedAccount> locked = lockAccounts(conn, List.of(request.fromId(), request.toId()));
             LockedAccount from = locked.get(request.fromId());
             LockedAccount to = locked.get(request.toId());
-            if (from == null || to == null) {
+            // A rename may have committed since command lookup, even during a PayEvent.
+            // UUID-only API transfers deliberately have no name constraint.
+            if (from == null || to == null || (request.expectedRecipientName() != null
+                    && !normalizeAccountName(to.name()).equals(normalizeAccountName(request.expectedRecipientName())))) {
                 return new PayOutcome(Status.ACCOUNT_NOT_FOUND,
                         BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
                         0L, 0L, false, null, null, 0L, 0L);

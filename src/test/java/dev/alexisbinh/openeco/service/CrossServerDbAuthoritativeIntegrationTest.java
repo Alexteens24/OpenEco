@@ -16,37 +16,194 @@
 
 package dev.alexisbinh.openeco.service;
 
+import dev.alexisbinh.openeco.Messages;
+import dev.alexisbinh.openeco.api.OpenEcoApiImpl;
+import dev.alexisbinh.openeco.command.PayCommand;
 import dev.alexisbinh.openeco.event.BalanceChangeEvent;
+import dev.alexisbinh.openeco.event.PayEvent;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.PayResult;
 import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.OptimisticBatchResult;
 import dev.alexisbinh.openeco.storage.DatabaseDialect;
 import dev.alexisbinh.openeco.storage.JdbcAccountRepository;
+import org.bukkit.Server;
+import org.bukkit.command.Command;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class CrossServerDbAuthoritativeIntegrationTest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void eagerCreationIsImmediatelyAvailableToDatabaseMutations() throws Exception {
+        var repo = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "eager");
+        var config = dbAuthoritativeConfig(false);
+        config.set("account-loading.mode", "eager");
+        var service = new AccountService(repo, Logger.getLogger("eager"), "eager", config, event -> {});
+        try {
+            service.loadAll();
+            var api = new OpenEcoApiImpl(service);
+            UUID id = UUID.randomUUID();
+            assertTrue(api.ensureAccount(id, "NewPlayer").isSuccess());
+            assertTrue(api.setBalance(id, "openeco", BigDecimal.TEN).isSuccess());
+            assertEquals(0, repo.loadAccount(id).orElseThrow().getBalance().compareTo(BigDecimal.TEN));
+            assertFalse(service.getAccount(id).orElseThrow().isDirty());
+        } finally {
+            service.shutdown();
+            repo.close();
+        }
+    }
+
+    @Test
+    void partialCommitsRefreshSkippedVersionsEvenWithoutPolling() throws Exception {
+        var repo = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "gaps");
+        var remote = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "gaps");
+        var config = dbAuthoritativeConfig(false);
+        config.set("cross-server.refresh-interval-seconds", 0);
+        UUID id = UUID.randomUUID();
+        var b = new AccountService(remote, Logger.getLogger("B"), "b", config, event -> {});
+        var a = new AccountService(repo, Logger.getLogger("A"), "a", config, event -> {
+            if (event instanceof BalanceChangeEvent) {
+                // Force an unrelated write between the preview read and the local commit.
+                assertTrue(b.deposit(id, "gems", BigDecimal.ONE).transactionSuccess());
+            }
+        });
+        try {
+            assertTrue(a.createAccount(id, "User"));
+            assertTrue(b.deposit(id, BigDecimal.TEN).transactionSuccess());
+            assertTrue(a.setPayBlocked(id, true));
+            assertEquals(0, a.getBalance(id).compareTo(BigDecimal.TEN));
+            assertTrue(b.deposit(id, "gems", BigDecimal.ONE).transactionSuccess());
+            assertTrue(a.freezeAccount(id));
+            assertEquals(0, a.getBalance(id, "gems").compareTo(BigDecimal.ONE));
+            assertTrue(b.unfreezeAccount(id));
+            assertTrue(a.renameAccount(id, "NewName"));
+            assertFalse(a.isFrozen(id));
+            assertTrue(a.findByName("NewName").isPresent());
+            assertTrue(a.findByName("User").isEmpty());
+            assertTrue(a.deposit(id, BigDecimal.ONE).transactionSuccess());
+            assertEquals(0, a.getBalance(id, "gems").compareTo(BigDecimal.TWO));
+            assertEquals(0, a.getBalance(id).compareTo(new BigDecimal("11")));
+        } finally {
+            a.shutdown();
+            b.shutdown();
+            repo.close();
+            remote.close();
+        }
+    }
+
+    @Test
+    void failedGapReloadPreservesCommittedResultAndAllowsPollToRecover() throws Exception {
+        var failNextRead = new AtomicBoolean();
+        var repo = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "gap-recovery") {
+            @Override
+            public Optional<AccountRecord> loadAccount(UUID id) throws SQLException {
+                if (failNextRead.getAndSet(false)) throw new SQLException("Simulated refresh failure");
+                return super.loadAccount(id);
+            }
+        };
+        var service = new AccountService(repo, Logger.getLogger("gap-recovery"), "a",
+                dbAuthoritativeConfig(false), event -> {});
+        try {
+            UUID id = UUID.randomUUID();
+            assertTrue(service.createAccount(id, "User"));
+            service.markAccountOnline(id);
+            long originalVersion = service.getAccount(id).orElseThrow().getVersion();
+            // Simulate a write by another backend, bypassing this service's cache.
+            assertTrue(repo.executeSetPayBlocked(id, true, System.currentTimeMillis()).isSuccess());
+            failNextRead.set(true);
+            assertTrue(service.freezeAccount(id));
+            assertFalse(failNextRead.get());
+            assertTrue(repo.loadAccount(id).orElseThrow().isFrozen());
+            assertEquals(originalVersion, service.getAccount(id).orElseThrow().getVersion());
+
+            assertEquals(1, service.refreshOnlineAccountsFromStorage());
+            assertTrue(service.isFrozen(id));
+            assertTrue(service.isPayBlocked(id));
+            assertEquals(0, service.refreshOnlineAccountsFromStorage());
+        } finally {
+            service.shutdown();
+            repo.close();
+        }
+    }
+
+    @Test
+    void payResolvesCurrentOwnerAndRejectsRenameDuringPreEvent() throws Exception {
+        var repo = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "pay-name");
+        var remote = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "pay-name");
+        var config = dbAuthoritativeConfig(false);
+        config.set("pay.confirm-above", 1.0);
+        var a = new AccountService(repo, Logger.getLogger("A"), "a", config, event -> {});
+        UUID payer = UUID.randomUUID(), old = UUID.randomUUID(), current = UUID.randomUUID();
+        var rename = new AtomicBoolean();
+        var b = new AccountService(remote, Logger.getLogger("B"), "b", config, event -> {
+            if (event instanceof PayEvent && rename.get()) {
+                assertTrue(a.renameAccount(current, "Moved"));
+            }
+        });
+        try {
+            assertTrue(a.createAccount(old, "Target"));
+            assertTrue(b.createAccount(payer, "Payer"));
+            assertTrue(b.deposit(payer, BigDecimal.TEN).transactionSuccess());
+            assertEquals(old, b.findByName("Target").orElseThrow().getId());
+            Player player = mock(Player.class);
+            when(player.hasPermission("openeco.command.pay")).thenReturn(true);
+            when(player.getUniqueId()).thenReturn(payer);
+            when(player.getServer()).thenReturn(mock(Server.class));
+            var pay = new PayCommand(b, new Messages(config));
+            var command = mock(Command.class);
+            when(command.getName()).thenReturn("pay");
+            pay.onCommand(player, command, "pay", new String[]{"Target", "1"});
+            assertTrue(a.renameAccount(old, "Former"));
+            assertTrue(a.createAccount(current, "Target"));
+
+            // Confirming a name after reassignment must prompt again for the new UUID.
+            pay.onCommand(player, command, "pay", new String[]{"Target", "1"});
+            assertEquals(0, repo.countTransactions(old));
+            assertEquals(0, repo.countTransactions(current));
+            pay.onCommand(player, command, "pay", new String[]{"tArGeT", "1"});
+            assertEquals(0, repo.loadAccount(old).orElseThrow().getBalance().signum());
+            assertEquals(0, repo.loadAccount(current).orElseThrow().getBalance().compareTo(BigDecimal.ONE));
+
+            pay.onCommand(player, command, "pay", new String[]{"Target", "1"});
+            rename.set(true);
+            pay.onCommand(player, command, "pay", new String[]{"Target", "1"});
+            assertEquals("Moved", repo.loadAccount(current).orElseThrow().getLastKnownName());
+            assertEquals(1, repo.countTransactions(current));
+            assertEquals(0, repo.loadAccount(payer).orElseThrow().getBalance().compareTo(new BigDecimal("9")));
+        } finally {
+            a.shutdown();
+            b.shutdown();
+            repo.close();
+            remote.close();
+        }
+    }
 
     @Test
     void reproIssue102StaleCrossServerWritesNeverLoseUpdates() throws Exception {

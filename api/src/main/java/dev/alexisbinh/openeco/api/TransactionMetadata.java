@@ -27,8 +27,12 @@ public record TransactionMetadata(@Nullable String source, @Nullable String note
     public static final int NOTE_MAX_LENGTH = 255;
 
     public TransactionMetadata {
-        source = normalize(source, "source", SOURCE_MAX_LENGTH);
+        source = normalizeSource(source);
         note = normalize(note, "note", NOTE_MAX_LENGTH);
+    }
+
+    public static @Nullable String normalizeSource(@Nullable String source) {
+        return normalize(source, "source", SOURCE_MAX_LENGTH);
     }
 
     public static TransactionMetadata empty() {

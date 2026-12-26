@@ -120,6 +120,21 @@ class ExchangeCommandTest {
     }
 
     @Test
+    void fractionalOutputNeverRoundsUpToAWholeGem() {
+        setUpBasicCurrencies();
+        when(api.canWithdraw(any(), any(), any())).thenReturn(allowed());
+        when(api.canDeposit(any(), any(), any())).thenReturn(allowed());
+        when(api.convertCurrency(any(), any(), any(), any(), any()))
+                .thenReturn(ExchangeResult.failed(ExchangeResult.Status.CANCELLED, BigDecimal.ZERO, BigDecimal.ZERO));
+
+        subject.onCommand(player, command, "exchange", new String[]{"0.06", "openeco", "gems"});
+        verify(api, never()).convertCurrency(any(), any(), any(), any(), any());
+
+        subject.onCommand(player, command, "exchange", new String[]{"0.19", "openeco", "gems"});
+        verify(api).convertCurrency(playerId, "openeco", "gems", new BigDecimal("0.19"), BigDecimal.ONE);
+    }
+
+    @Test
     void feePercent_reducesToAmount() {
         config.set("exchange.fee-percent", 10.0);
         setUpBasicCurrencies();

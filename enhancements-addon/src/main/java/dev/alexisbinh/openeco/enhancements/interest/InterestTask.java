@@ -19,6 +19,7 @@ package dev.alexisbinh.openeco.enhancements.interest;
 import dev.alexisbinh.openeco.api.BalanceChangeResult;
 import dev.alexisbinh.openeco.api.CurrencyInfo;
 import dev.alexisbinh.openeco.api.OpenEcoApi;
+import dev.alexisbinh.openeco.api.TransactionMetadata;
 import org.bukkit.Server;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
@@ -99,8 +100,14 @@ public class InterestTask implements Runnable {
             return;
         }
         int fractionalDigits = currency.fractionalDigits();
-        String rawSource = config.getString("interest.source", "interest");
-        String source = (rawSource != null && rawSource.isBlank()) ? null : rawSource;
+        String source;
+        try {
+            source = TransactionMetadata.normalizeSource(config.getString("interest.source", "interest"));
+        } catch (IllegalArgumentException error) {
+            plugin.getLogger().warning("[Interest] Invalid interest.source (" + error.getMessage()
+                    + "). Skipping interest cycle.");
+            return;
+        }
         BigDecimal minBalance = BigDecimal.valueOf(minBalanceRaw)
             .setScale(fractionalDigits, RoundingMode.HALF_UP);
         BigDecimal maxPerInterval = BigDecimal.valueOf(maxPerIntervalRaw)

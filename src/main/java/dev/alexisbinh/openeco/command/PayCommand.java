@@ -96,85 +96,93 @@ public class PayCommand implements TabExecutor {
         }
         BigDecimal amount = parsed.amount();
 
-        String currencyId = service.getCurrencyId();
-        if (args.length == 3) {
-            currencyId = args[2];
-            if (!service.hasCurrency(currencyId)) {
-                messages.send(payer, "unknown-currency");
-                return true;
-            }
-        }
-
-        if (CommandAccountResolver.deferColdLookup(plugin, service, messages, payer, args[0],
-                () -> onCommand(sender, command, label, args.clone()))) return true;
-
-        var optTarget = service.findByName(args[0]);
-        if (optTarget.isEmpty()) {
-            messages.send(payer, "account-not-found", Placeholder.unparsed("player", args[0]));
+        boolean explicitCurrency = args.length == 3;
+        String currencyId = explicitCurrency ? args[2] : service.getCurrencyId();
+        if (explicitCurrency && !service.hasCurrency(currencyId)) {
+            messages.send(payer, "unknown-currency");
             return true;
         }
-        var target = optTarget.get();
 
-        if (target.getId().equals(payer.getUniqueId())) {
-            messages.send(payer, "self-pay");
-            return true;
-        }
+        if (!service.isDbAuthoritativeCrossServerEnabled()
+                && CommandAccountResolver.deferColdLookup(plugin, service, messages, payer, args[0],
+                        () -> onCommand(sender, command, label, args.clone()))) return true;
 
         boolean bypassPayToggle = payer.hasPermission("openeco.command.pay.bypass-toggle");
+        String recipientName = args[0];
+        runMutation(payer, () -> handlePayment(payer, command, recipientName, currencyId,
+                explicitCurrency, amount, bypassPayToggle));
+        return true;
+    }
+
+    private void handlePayment(Player payer, Command command, String recipientName, String currencyId,
+                               boolean explicitCurrency, BigDecimal amount, boolean bypassPayToggle) {
+        var optTarget = service.findPaymentRecipient(recipientName);
+        if (optTarget.isEmpty()) {
+            dispatchPlayerReply(payer, () -> messages.send(payer, "account-not-found",
+                    Placeholder.unparsed("player", recipientName)));
+            return;
+        }
+        var target = optTarget.get();
+        if (target.getId().equals(payer.getUniqueId())) {
+            dispatchPlayerReply(payer, () -> messages.send(payer, "self-pay"));
+            return;
+        }
+
         BigDecimal confirmAbove = service.getPayConfirmAbove(currencyId);
         BigDecimal confirmAmount = confirmAbove != null
                 ? amount.setScale(service.getFractionalDigits(currencyId), java.math.RoundingMode.HALF_UP)
                 : amount;
         if (confirmAbove != null && confirmAmount.compareTo(confirmAbove) >= 0
                 && !consumeConfirmation(payer.getUniqueId(), target.getId(), currencyId, confirmAmount)) {
-            String finalCurrencyId = currencyId;
-            String explicitCurrencyArg = args.length == 3 ? args[2] : null;
-            runMutation(payer, () -> {
-                TransferPreviewResult preview = service.previewTransfer(
-                        payer.getUniqueId(), target.getId(), finalCurrencyId, amount, bypassPayToggle);
-                dispatchPlayerReply(payer, () -> {
-                    if (!preview.isAllowed()) {
-                        sendPreviewFailure(payer, target, finalCurrencyId, preview);
-                        return;
-                    }
-                    long now = System.currentTimeMillis();
-                    pendingConfirmations.entrySet().removeIf(entry -> entry.getValue().expiresAt() < now);
-                    pendingConfirmations.put(payer.getUniqueId(), new PendingConfirmation(
-                            target.getId(), finalCurrencyId, confirmAmount, now + service.getPayConfirmTimeoutMs()));
+            TransferPreviewResult preview = service.previewTransfer(
+                    payer.getUniqueId(), target.getId(), currencyId, amount, bypassPayToggle);
+            dispatchPlayerReply(payer, () -> {
+                if (!preview.isAllowed()) {
+                    sendPreviewFailure(payer, target, currencyId, preview);
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                pendingConfirmations.entrySet().removeIf(entry -> entry.getValue().expiresAt() < now);
+                pendingConfirmations.put(payer.getUniqueId(), new PendingConfirmation(
+                        target.getId(), currencyId, confirmAmount, now + service.getPayConfirmTimeoutMs()));
 
-                    String clickCommand = explicitCurrencyArg != null
-                            ? CommandRefs.runCommand(plugin, command.getName(),
-                                    target.getLastKnownName(), amount.toPlainString(), explicitCurrencyArg)
-                            : CommandRefs.runCommand(plugin, command.getName(),
-                                    target.getLastKnownName(), amount.toPlainString());
-                    long timeoutSeconds = Math.max(1L, service.getPayConfirmTimeoutMs() / 1000L);
-                    if (uiRouter != null && uiRouter.showPayConfirmation(payer, confirmPanel(
-                            target.getLastKnownName(), finalCurrencyId, preview, timeoutSeconds, clickCommand))) {
-                        return;
-                    }
+                String clickCommand = explicitCurrency
+                        ? CommandRefs.runCommand(plugin, command.getName(),
+                                target.getLastKnownName(), amount.toPlainString(), currencyId)
+                        : CommandRefs.runCommand(plugin, command.getName(),
+                                target.getLastKnownName(), amount.toPlainString());
+                long timeoutSeconds = Math.max(1L, service.getPayConfirmTimeoutMs() / 1000L);
+                if (uiRouter != null && uiRouter.showPayConfirmation(payer, confirmPanel(
+                        target.getLastKnownName(), currencyId, preview, timeoutSeconds, clickCommand))) {
+                    return;
+                }
 
-                    Component confirm = Component.text("[Confirm]", NamedTextColor.GREEN, TextDecoration.BOLD)
-                            .clickEvent(ClickEvent.runCommand(clickCommand))
-                            .hoverEvent(HoverEvent.showText(Component.text("Click to confirm this payment")));
-                    messages.send(payer, "pay-confirm-required",
-                            Placeholder.unparsed("player", target.getLastKnownName()),
-                            Placeholder.unparsed("amount", service.format(preview.sent(), finalCurrencyId)),
-                            Placeholder.unparsed("received", service.format(preview.received(), finalCurrencyId)),
-                            Placeholder.unparsed("seconds", String.valueOf(timeoutSeconds)),
-                            Placeholder.component("confirm", confirm));
-                });
+                Component confirm = Component.text("[Confirm]", NamedTextColor.GREEN, TextDecoration.BOLD)
+                        .clickEvent(ClickEvent.runCommand(clickCommand))
+                        .hoverEvent(HoverEvent.showText(Component.text("Click to confirm this payment")));
+                messages.send(payer, "pay-confirm-required",
+                        Placeholder.unparsed("player", target.getLastKnownName()),
+                        Placeholder.unparsed("amount", service.format(preview.sent(), currencyId)),
+                        Placeholder.unparsed("received", service.format(preview.received(), currencyId)),
+                        Placeholder.unparsed("seconds", String.valueOf(timeoutSeconds)),
+                        Placeholder.component("confirm", confirm));
             });
-            return true;
+            return;
         }
 
-        String finalCurrencyId = currencyId;
-        runMutation(payer, () -> executePay(payer, target, finalCurrencyId, amount, bypassPayToggle));
-        return true;
+        PayResult result = service.payNamedRecipient(payer.getUniqueId(), target, currencyId, amount, bypassPayToggle);
+        dispatchPlayerReply(payer, () -> sendPaymentResult(payer, target, currencyId, result));
+        if (result.isSuccess()) {
+            Player onlineTarget = payer.getServer().getPlayer(target.getId());
+            if (onlineTarget != null) {
+                dispatchPlayerReply(onlineTarget, () -> messages.send(onlineTarget, "pay-received",
+                        Placeholder.unparsed("amount", service.format(result.getReceived(), currencyId)),
+                        Placeholder.unparsed("player", payer.getName())));
+            }
+        }
     }
 
-    private void executePay(Player payer, AccountRecord target, String currencyId, BigDecimal amount,
-                            boolean bypassPayToggle) {
-        PayResult result = service.pay(payer.getUniqueId(), target.getId(), currencyId, amount, bypassPayToggle);
+    private void sendPaymentResult(Player payer, AccountRecord target, String currencyId, PayResult result) {
         switch (result.getStatus()) {
             case UNKNOWN_CURRENCY    -> messages.send(payer, "unknown-currency");
             case INVALID_AMOUNT      -> messages.send(payer, "invalid-amount", Placeholder.unparsed("reason", ""));
@@ -202,12 +210,6 @@ public class PayCommand implements TabExecutor {
                 if (result.getTax().compareTo(BigDecimal.ZERO) > 0) {
                     messages.send(payer, "pay-tax",
                             Placeholder.unparsed("tax", service.format(result.getTax(), currencyId)));
-                }
-                Player onlineTarget = payer.getServer().getPlayer(target.getId());
-                if (onlineTarget != null) {
-                    messages.send(onlineTarget, "pay-received",
-                            Placeholder.unparsed("amount", service.format(result.getReceived(), currencyId)),
-                            Placeholder.unparsed("player", payer.getName()));
                 }
             }
         }

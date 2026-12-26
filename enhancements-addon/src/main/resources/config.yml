@@ -36,7 +36,7 @@ interest:
   # Maximum interest credited per interval (0 = unlimited).
   max-per-interval: 0
 
-  # Transaction source tag written to history entries.
+  # Transaction source tag written to history entries. Limit to 64 characters after trimming.
   source: "interest"
 
   # Only credit interest to currently online players.
@@ -85,6 +85,7 @@ exchange:
   # Set to true to enable the /exchange command.
   # Each conversion is atomic: both currency legs are applied together or not at all, so a
   # refused conversion never leaves the source debited without the target credited.
+  # The amount received after fees rounds down to the target currency precision.
   enabled: false
 
   # Optional flat fee percentage deducted from the received amount (0 = no fee).

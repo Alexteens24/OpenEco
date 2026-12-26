@@ -138,9 +138,10 @@ public class ExchangeCommand implements CommandExecutor, TabCompleter {
             BigDecimal scaledAmount = amount.setScale(fromCurrency.fractionalDigits(), RoundingMode.HALF_UP);
 
             BigDecimal multiplier = BigDecimal.valueOf(rate)
-                    .multiply(BigDecimal.ONE.subtract(BigDecimal.valueOf(feePercent / 100.0)));
+                    .multiply(BigDecimal.ONE.subtract(BigDecimal.valueOf(feePercent).movePointLeft(2)));
+            // Never credit more than the exact quote, even for currencies with no fractional units.
             BigDecimal toAmount = scaledAmount.multiply(multiplier)
-                    .setScale(toCurrency.fractionalDigits(), RoundingMode.HALF_DOWN);
+                    .setScale(toCurrency.fractionalDigits(), RoundingMode.DOWN);
 
             if (scaledAmount.compareTo(BigDecimal.ZERO) <= 0 || toAmount.compareTo(BigDecimal.ZERO) <= 0) {
                 String msg = config.getString("exchange.messages.invalid-amount", "<red>Invalid amount.");

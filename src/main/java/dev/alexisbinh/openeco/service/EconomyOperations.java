@@ -921,6 +921,11 @@ final class EconomyOperations {
     }
 
     PayResult pay(UUID fromId, UUID toId, String currencyId, BigDecimal rawAmount, boolean bypassPayToggle) {
+        return pay(fromId, toId, currencyId, rawAmount, bypassPayToggle, null);
+    }
+
+    PayResult pay(UUID fromId, UUID toId, String currencyId, BigDecimal rawAmount, boolean bypassPayToggle,
+                  @Nullable String expectedRecipientName) {
         EconomyConfigSnapshot currentConfig = configSupplier.get();
         CurrencyDefinition currency = resolveCurrency(currentConfig, currencyId);
         if (currency == null) {
@@ -960,7 +965,8 @@ final class EconomyOperations {
                 && !toId.equals(AccountService.TREASURY_ACCOUNT_ID);
 
         if (isDbAuthoritative()) {
-            return executeDbPay(fromId, toId, currency, scaled, received, tax, routeTax, currentConfig, bypassPayToggle);
+            return executeDbPay(fromId, toId, currency, scaled, received, tax, routeTax, currentConfig,
+                    bypassPayToggle, expectedRecipientName);
         }
 
         try (AccountLease treasuryLease = routeTax ? requireLease(AccountService.TREASURY_ACCOUNT_ID) : null;
@@ -1458,7 +1464,7 @@ final class EconomyOperations {
     private PayResult executeDbPay(UUID fromId, UUID toId, CurrencyDefinition currency,
                                    BigDecimal scaled, BigDecimal received, BigDecimal tax,
                                    boolean routeTax, EconomyConfigSnapshot currentConfig,
-                                   boolean bypassPayToggle) {
+                                   boolean bypassPayToggle, @Nullable String expectedRecipientName) {
         AccountRecord fromPreview = loadFreshPreview(fromId);
         AccountRecord toPreview = loadFreshPreview(toId);
         if (fromPreview == null || toPreview == null) {
@@ -1503,7 +1509,7 @@ final class EconomyOperations {
                     tax,
                     currency.maxBalance(),
                     System.currentTimeMillis(),
-                    bypassPayToggle));
+                    bypassPayToggle, expectedRecipientName));
         } catch (SQLException e) {
             throw new OpenEcoApiException("Failed to execute atomic pay " + fromId + " -> " + toId, e);
         }
@@ -1591,7 +1597,7 @@ final class EconomyOperations {
                 default -> ExchangeResult.Status.CANCELLED;
             }, debited, credited);
         }
-        AccountRecord live = accountRegistry.getLiveRecord(id);
+        AccountRecord live = accountRegistry.preparePartialUpdate(id, outcome.newVersion());
         if (live != null) {
             live.applyCommittedBalances(
                     Map.of(from.id(), outcome.fromAfter(), to.id(), outcome.toAfter()),
@@ -1620,7 +1626,7 @@ final class EconomyOperations {
 
     private void applyCommittedBalance(UUID id, String currencyId, BigDecimal balance,
                                        long committedVersion, long updatedAt) {
-        AccountRecord live = accountRegistry.getLiveRecord(id);
+        AccountRecord live = accountRegistry.preparePartialUpdate(id, committedVersion);
         if (live != null) {
             live.applyCommittedBalance(currencyId, balance, committedVersion, updatedAt);
         }

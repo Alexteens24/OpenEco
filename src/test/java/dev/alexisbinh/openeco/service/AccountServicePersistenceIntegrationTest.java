@@ -17,6 +17,7 @@
 package dev.alexisbinh.openeco.service;
 
 import dev.alexisbinh.openeco.Messages;
+import dev.alexisbinh.openeco.api.OpenEcoApiImpl;
 import dev.alexisbinh.openeco.listener.PlayerConnectionListener;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.PayResult;
@@ -61,6 +62,38 @@ class AccountServicePersistenceIntegrationTest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void transactionSourceIsValidatedBeforeAnyBalanceOrHistoryChange() throws Exception {
+        var repository = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "source");
+        AccountService service = newServiceWithConfig(repository, multiCurrencyConfig("openeco"));
+        try {
+            var api = new OpenEcoApiImpl(service);
+            UUID id = UUID.randomUUID();
+            assertTrue(service.createAccount(id, "Alice"));
+            BigDecimal before = api.getBalance(id);
+            String limit = "s".repeat(64);
+            String invalid = limit + "x";
+            assertThrows(IllegalArgumentException.class, () -> api.deposit(id, "openeco", BigDecimal.ONE, invalid));
+            assertThrows(IllegalArgumentException.class, () -> service.withdraw(id, "openeco", BigDecimal.ONE, invalid));
+            assertThrows(IllegalArgumentException.class, () -> service.set(id, "openeco", BigDecimal.ONE, invalid));
+            assertThrows(IllegalArgumentException.class, () -> service.reset(id, "openeco", invalid));
+            var custom = new TransactionEntry(TransactionType.GIVE, null, id, BigDecimal.ONE,
+                    before, before, 1L, invalid, null);
+            assertThrows(IllegalArgumentException.class, () -> service.logCustomTransaction(id, custom));
+            assertEquals(0, before.compareTo(api.getBalance(id)));
+            assertTrue(api.deposit(id, "openeco", BigDecimal.ONE, " " + limit + " ").isSuccess());
+            assertTrue(api.deposit(id, "openeco", BigDecimal.ONE, "   ").isSuccess());
+            assertTrue(service.flushDirty());
+            var rows = repository.getTransactions(id, 10, 0);
+            assertEquals(2, rows.size());
+            assertNull(rows.getFirst().getSource());
+            assertEquals(limit, rows.getLast().getSource());
+        } finally {
+            service.shutdown();
+            repository.close();
+        }
+    }
 
     @Test
     void loadFlushHistoryAndDeleteRoundTripAgainstH2() throws Exception {

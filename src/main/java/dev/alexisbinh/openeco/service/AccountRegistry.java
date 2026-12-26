@@ -17,6 +17,7 @@
 package dev.alexisbinh.openeco.service;
 
 import dev.alexisbinh.openeco.model.AccountRecord;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -30,6 +31,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 final class AccountRegistry {
@@ -39,6 +41,16 @@ final class AccountRegistry {
     private final ConcurrentHashMap<UUID, Long> lastAccessNanos = new ConcurrentHashMap<>();
     private final Set<UUID> onlineAccounts = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<UUID, AtomicInteger> activeLeases = new ConcurrentHashMap<>();
+
+    private final Consumer<UUID> refreshOnVersionGap;
+
+    AccountRegistry() {
+        this(ignored -> {});
+    }
+
+    AccountRegistry(Consumer<UUID> refreshOnVersionGap) {
+        this.refreshOnVersionGap = refreshOnVersionGap;
+    }
 
     void clear() {
         accounts.clear();
@@ -64,6 +76,23 @@ final class AccountRegistry {
         AccountRecord record = accounts.get(id);
         if (record != null) touch(id);
         return record;
+    }
+
+    /**
+     * A commit contains only the changed fields. If another writer advanced the version
+     * in between, reload the whole row instead of stamping stale fields with the new version.
+     * Call outside registry and record locks because the refresh can involve JDBC.
+     */
+    @Nullable AccountRecord preparePartialUpdate(UUID id, long committedVersion) {
+        AccountRecord live = getLiveRecord(id);
+        if (live == null) return null;
+        long cachedVersion = live.getVersion();
+        if (committedVersion <= cachedVersion) return null;
+        if (committedVersion - cachedVersion > 1) {
+            refreshOnVersionGap.accept(id);
+            return null;
+        }
+        return live;
     }
 
     Optional<AccountRecord> getSnapshot(UUID id) {

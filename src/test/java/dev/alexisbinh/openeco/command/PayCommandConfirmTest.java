@@ -70,6 +70,7 @@ class PayCommandConfirmTest {
     private Messages messages;
     private UUID payerId;
     private UUID targetId;
+    private AccountRecord target;
 
     @BeforeEach
     void setUp() {
@@ -91,8 +92,8 @@ class PayCommandConfirmTest {
         lenient().when(payer.hasPermission(anyString())).thenReturn(true);
         lenient().when(service.getCurrencyId()).thenReturn("openeco");
         lenient().when(service.hasCurrency("openeco")).thenReturn(true);
-        lenient().when(service.findByName("Steve"))
-                .thenReturn(Optional.of(new AccountRecord(targetId, "Steve", BigDecimal.ZERO, 1L, 1L)));
+        target = new AccountRecord(targetId, "Steve", BigDecimal.ZERO, 1L, 1L);
+        lenient().when(service.findPaymentRecipient("Steve")).thenReturn(Optional.of(target));
         lenient().when(service.getPayConfirmAbove(anyString())).thenReturn(BigDecimal.ONE);
         lenient().when(service.getPayConfirmTimeoutMs()).thenReturn(30_000L);
         lenient().when(service.format(any(BigDecimal.class), anyString()))
@@ -176,7 +177,7 @@ class PayCommandConfirmTest {
         config.set("messages.invalid-amount", "<red>Invalid amount. <gray><reason>");
         Messages withInvalid = new Messages(config);
         when(service.getPayConfirmAbove("openeco")).thenReturn(new BigDecimal("100"));
-        when(service.pay(payerId, targetId, "openeco", new BigDecimal("0.001"), true))
+        when(service.payNamedRecipient(payerId, target, "openeco", new BigDecimal("0.001"), true))
                 .thenReturn(dev.alexisbinh.openeco.model.PayResult.invalidAmount());
 
         UiRouter router = new UiRouter(Logger.getLogger("pay-confirm-test"),
@@ -200,7 +201,7 @@ class PayCommandConfirmTest {
         pay(args("Steve", "99.999"), true);
 
         assertEquals(1, recorder.payConfirms.size());
-        verify(service, never()).pay(any(), any(), anyString(), any(), org.mockito.ArgumentMatchers.anyBoolean());
+        verify(service, never()).payNamedRecipient(any(), any(), anyString(), any(), org.mockito.ArgumentMatchers.anyBoolean());
     }
 
     @Test
@@ -222,7 +223,7 @@ class PayCommandConfirmTest {
         assertTrue(recorder.payConfirms.isEmpty());
 
         when(service.getPayConfirmAbove("openeco")).thenReturn(new BigDecimal("100"));
-        when(service.pay(payerId, targetId, "openeco", new BigDecimal("5"), false))
+        when(service.payNamedRecipient(payerId, target, "openeco", new BigDecimal("5"), false))
                 .thenReturn(dev.alexisbinh.openeco.model.PayResult.receiverBlocked());
         new PayCommand(plugin, service, withBlocked, router)
                 .onCommand(payer, command, "pay", args("Steve", "5"));

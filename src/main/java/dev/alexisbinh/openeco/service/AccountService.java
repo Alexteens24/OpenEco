@@ -19,6 +19,7 @@ package dev.alexisbinh.openeco.service;
 import dev.alexisbinh.openeco.api.BalanceCheckResult;
 import dev.alexisbinh.openeco.api.ExchangeResult;
 import dev.alexisbinh.openeco.api.OpenEcoApiException;
+import dev.alexisbinh.openeco.api.TransactionMetadata;
 import dev.alexisbinh.openeco.api.TransferPreviewResult;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.DirectTransferResult;
@@ -38,6 +39,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -130,7 +132,7 @@ public class AccountService {
     private final Object flushLock = new Object();
 
     private final Object accountIdentityLock = new Object();
-    private final AccountRegistry accountRegistry = new AccountRegistry();
+    private final AccountRegistry accountRegistry = new AccountRegistry(this::refreshAfterVersionGap);
     private final LeaderboardCache leaderboardCache = new LeaderboardCache();
     private record CachedSupply(BigDecimal value, long loadedAtNanos) {}
     private final java.util.concurrent.ConcurrentHashMap<String, CachedSupply> totalSupplyCache =
@@ -400,6 +402,18 @@ public class AccountService {
         return lazyAccountLoader.findByName(name);
     }
 
+    /** Resolve /pay against current ownership, including offline names absent from the version poll. */
+    public Optional<AccountRecord> findPaymentRecipient(String name) {
+        if (!isDbAuthoritativeCrossServerEnabled()) return findByName(name);
+        String normalized = AccountRegistry.normalizeName(name);
+        try {
+            return repository.loadAccountByName(normalized)
+                    .filter(record -> AccountRegistry.normalizeName(record.getLastKnownName()).equals(normalized));
+        } catch (SQLException e) {
+            throw new OpenEcoApiException("Failed to resolve payment recipient", e);
+        }
+    }
+
     public CompletableFuture<Optional<AccountRecord>> findByNameAsync(String name) {
         return lazyAccountLoader.findByNameAsync(name);
     }
@@ -587,7 +601,7 @@ public class AccountService {
                                             @Nullable String source) {
         // EconomyOperations acquires any cold account leases via JDBC on the caller thread before
         // marshalling monitor acquisition and event dispatch onto the dispatch thread.
-        return economyOperations.deposit(id, currencyId, amount, source);
+        return economyOperations.deposit(id, currencyId, amount, TransactionMetadata.normalizeSource(source));
     }
 
     /**
@@ -609,7 +623,7 @@ public class AccountService {
 
     public EconomyOperationResponse withdraw(UUID id, String currencyId, BigDecimal amount,
                                              @Nullable String source) {
-        return economyOperations.withdraw(id, currencyId, amount, source);
+        return economyOperations.withdraw(id, currencyId, amount, TransactionMetadata.normalizeSource(source));
     }
 
     public EconomyOperationResponse set(UUID id, BigDecimal amount) {
@@ -622,7 +636,7 @@ public class AccountService {
 
     public EconomyOperationResponse set(UUID id, String currencyId, BigDecimal amount,
                                         @Nullable String source) {
-        return economyOperations.set(id, currencyId, amount, source);
+        return economyOperations.set(id, currencyId, amount, TransactionMetadata.normalizeSource(source));
     }
 
     public EconomyOperationResponse reset(UUID id) {
@@ -634,7 +648,7 @@ public class AccountService {
     }
 
     public EconomyOperationResponse reset(UUID id, String currencyId, @Nullable String source) {
-        return economyOperations.reset(id, currencyId, source);
+        return economyOperations.reset(id, currencyId, TransactionMetadata.normalizeSource(source));
     }
 
     /**
@@ -651,6 +665,13 @@ public class AccountService {
 
     public PayResult pay(UUID fromId, UUID toId, String currencyId, BigDecimal rawAmount, boolean bypassPayToggle) {
         return economyOperations.pay(fromId, toId, currencyId, rawAmount, bypassPayToggle);
+    }
+
+    /** Bind a command payment to the name that was resolved and confirmed by the sender. */
+    public PayResult payNamedRecipient(UUID fromId, AccountRecord recipient, String currencyId,
+                                       BigDecimal amount, boolean bypassPayToggle) {
+        return economyOperations.pay(fromId, recipient.getId(), currencyId, amount, bypassPayToggle,
+                recipient.getLastKnownName());
     }
 
     /** Atomic peer transfer without pay cooldown, tax, or cancellable pay events. */
@@ -755,6 +776,12 @@ public class AccountService {
         if (!accountId.equals(entry.getTargetId())) {
             throw new IllegalArgumentException(
                 "entry.targetId must match accountId (got targetId=" + entry.getTargetId() + ")");
+        }
+        String source = TransactionMetadata.normalizeSource(entry.getSource());
+        if (!Objects.equals(source, entry.getSource())) {
+            entry = new TransactionEntry(entry.getType(), entry.getCounterpartId(), accountId,
+                    entry.getAmount(), entry.getBalanceBefore(), entry.getBalanceAfter(),
+                    entry.getTimestamp(), source, entry.getNote(), entry.getCurrencyId());
         }
         transactionHistoryService.log(entry);
     }
@@ -861,7 +888,7 @@ public class AccountService {
             if (!outcome.isSuccess()) {
                 return false;
             }
-            AccountRecord live = accountRegistry.getLiveRecord(id);
+            AccountRecord live = accountRegistry.preparePartialUpdate(id, outcome.newVersion());
             if (live != null) {
                 live.applyCommittedFrozen(frozen, outcome.newVersion(), outcome.updatedAt());
             }
@@ -905,7 +932,7 @@ public class AccountService {
             if (!outcome.isSuccess()) {
                 return false;
             }
-            AccountRecord live = accountRegistry.getLiveRecord(id);
+            AccountRecord live = accountRegistry.preparePartialUpdate(id, outcome.newVersion());
             if (live != null) {
                 live.applyCommittedPayBlocked(payBlocked, outcome.newVersion(), outcome.updatedAt());
             }
@@ -1210,6 +1237,18 @@ public class AccountService {
             return updated;
         } finally {
             onlineAccountRefreshRunning.set(false);
+        }
+    }
+
+    private void refreshAfterVersionGap(UUID id) {
+        try {
+            Optional<AccountRecord> fresh = repository.loadAccount(id);
+            if (fresh.isPresent() && applyFreshRecordIfLive(fresh.get())) {
+                markAllLeaderboardsDirty();
+            }
+        } catch (SQLException | RuntimeException error) {
+            // The write already committed. Leave the older cache version intact for the next poll.
+            log.warning("Failed to refresh account " + id + " after a version gap: " + error.getMessage());
         }
     }
 

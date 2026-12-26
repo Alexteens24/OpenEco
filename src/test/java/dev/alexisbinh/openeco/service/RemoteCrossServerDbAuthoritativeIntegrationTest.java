@@ -120,7 +120,11 @@ class RemoteCrossServerDbAuthoritativeIntegrationTest {
             assertEquals(0, serverB.refreshOnlineAccountsFromStorage(), dialect.name() + " steady poll");
             assertEquals(AccountService.RenameAccountStatus.RENAMED, serverB.renameAccountDetailed(target, "TargetNew"));
             assertEquals("TargetNew", repoA.loadAccount(target).orElseThrow().getLastKnownName(), dialect.name() + " rename");
+            assertTrue(serverA.findPaymentRecipient("Target").isEmpty(), dialect.name() + " old name");
+            assertEquals(target, serverA.findPaymentRecipient("targetnew").orElseThrow().getId());
             assertTrue(serverA.setPayBlocked(target, true), dialect.name() + " setPayBlocked true");
+            assertEquals("TargetNew", serverA.getAccount(target).orElseThrow().getLastKnownName(),
+                    dialect.name() + " version gap refreshed the name");
             assertEquals(PayResult.Status.RECEIVER_BLOCKED,
                     serverB.pay(payer, target, "openeco", new BigDecimal("1.00"), false).getStatus(),
                     dialect.name() + " blocked pay rejected");

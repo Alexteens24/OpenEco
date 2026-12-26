@@ -164,6 +164,16 @@ class InterestTaskTest {
     }
 
     @Test
+    void invalidSourceSkipsCycleBeforeScanningAccounts() {
+        config.set("interest.source", "x".repeat(65));
+
+        task.run();
+
+        verify(api, never()).getUUIDNameMap();
+        verify(api, never()).deposit(any(), any(), any(), any());
+    }
+
+    @Test
     void nonFiniteRateSkipsCycleWithoutThrowing() {
         config.set("interest.rate", Double.NaN);
 
