@@ -13,7 +13,11 @@ View the richest players. Supports pagination and an optional currency filter. R
 </CommandRow>
 
 <CommandRow commands="/pay <player> <amount> [currency]" permission="openeco.command.pay">
-Send money to another player. Amounts accept configured suffixes from `number-format.suffixes` (e.g. `1.5k`, `2m`). Respects pay cooldown, transfer tax (burned or routed to the treasury account), confirmation threshold, and minimum transaction limits from the config. Payments at or above `pay.confirm-above` show a clickable confirm button first; running the same command again within `pay.confirm-timeout-seconds` confirms as well.
+Send money to another player. Amounts accept configured suffixes from `number-format.suffixes` (e.g. `1.5k`, `2m`). Respects pay cooldown, transfer tax (burned or routed to the treasury account), confirmation threshold, and minimum transaction limits from the config (including optional <code>pay.per-currency.&lt;id&gt;</code> overrides). Payments at or above the effective `confirm-above` show a clickable confirm button first; running the same command again within `pay.confirm-timeout-seconds` confirms as well. Players who disabled incoming payments with `/paytoggle` reject `/pay` unless the sender has `openeco.command.pay.bypass-toggle`.
+</CommandRow>
+
+<CommandRow commands="/paytoggle [on|off]" permission="openeco.command.paytoggle">
+Toggle whether you accept incoming `/pay` payments. Use `/paytoggle on` to accept payments, `/paytoggle off` to block them, or `/paytoggle` with no arguments to flip your current setting. This setting is persisted across restarts and shared databases; admin commands such as `/eco give`, Vault deposits, and direct transfers are unaffected.
 </CommandRow>
 
 <CommandRow commands="/history [self|player] [page] [currency]" aliases="txhistory, ecohistory" permission="openeco.command.history">
@@ -61,7 +65,7 @@ Rename an account's display name. Names must be unique (case-insensitive) and 16
 </CommandRow>
 
 <CommandRow commands="/eco info <player>" permission="openeco.command.eco.info">
-Show detailed account information: UUID, system flag, frozen state, last seen timestamp, total transactions, and balances across all configured currencies.
+Show detailed account information: UUID, system flag, frozen state, `/paytoggle` status (`Accepting /pay`), last seen timestamp, total transactions, and balances across all configured currencies.
 </CommandRow>
 
 <CommandRow commands="/eco supply [currency]" permission="openeco.command.eco.supply">

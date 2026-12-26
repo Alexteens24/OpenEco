@@ -42,7 +42,8 @@ public record TransferPreviewResult(
         TOO_LOW,
         INVALID_AMOUNT,
         SELF_TRANSFER,
-        FROZEN
+        FROZEN,
+        RECEIVER_BLOCKED
     }
 
     public boolean isAllowed() {

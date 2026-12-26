@@ -35,6 +35,7 @@ public final class AccountRecord {
     private volatile long updatedAt;
     private volatile boolean dirty;
     private volatile boolean frozen;
+    private volatile boolean payBlocked;
     private final boolean systemAccount;
     private volatile long version;
     private volatile boolean persisted;
@@ -80,6 +81,7 @@ public final class AccountRecord {
     public long getUpdatedAt() { return updatedAt; }
     public boolean isDirty() { return dirty; }
     public boolean isFrozen() { return frozen; }
+    public boolean isPayBlocked() { return payBlocked; }
     /** System accounts (e.g. the tax treasury) are hidden from name lookups and protected from admin edits. */
     public boolean isSystemAccount() { return systemAccount; }
     public long getVersion() { return version; }
@@ -112,6 +114,11 @@ public final class AccountRecord {
 
     public synchronized void setFrozen(boolean frozen) {
         this.frozen = frozen;
+        this.dirty = true;
+    }
+
+    public synchronized void setPayBlocked(boolean payBlocked) {
+        this.payBlocked = payBlocked;
         this.dirty = true;
     }
 
@@ -173,6 +180,18 @@ public final class AccountRecord {
             return false;
         }
         this.frozen = frozen;
+        this.updatedAt = Math.max(this.updatedAt, updatedAt);
+        this.version = committedVersion;
+        this.persisted = true;
+        this.dirty = false;
+        return true;
+    }
+
+    public synchronized boolean applyCommittedPayBlocked(boolean payBlocked, long committedVersion, long updatedAt) {
+        if (this.persisted && committedVersion < this.version) {
+            return false;
+        }
+        this.payBlocked = payBlocked;
         this.updatedAt = Math.max(this.updatedAt, updatedAt);
         this.version = committedVersion;
         this.persisted = true;
@@ -242,6 +261,7 @@ public final class AccountRecord {
         this.balances.putAll(source.getBalancesSnapshot());
         this.updatedAt = source.getUpdatedAt();
         this.frozen = source.isFrozen();
+        this.payBlocked = source.isPayBlocked();
         this.version = source.version;
         this.persisted = source.persisted;
         this.dirty = false;
@@ -270,6 +290,7 @@ public final class AccountRecord {
             this.balances.putAll(snap.balances);
             this.updatedAt = snap.updatedAt;
             this.frozen = snap.frozen;
+            this.payBlocked = snap.payBlocked;
             this.version = snap.version;
             this.persisted = snap.persisted;
             this.dirty = false;
@@ -282,6 +303,7 @@ public final class AccountRecord {
         AccountRecord snap = new AccountRecord(
                 id, lastKnownName, primaryCurrencyId, balances, createdAt, updatedAt, systemAccount);
         snap.frozen = this.frozen;
+        snap.payBlocked = this.payBlocked;
         snap.version = this.version;
         snap.persisted = this.persisted;
         return snap;

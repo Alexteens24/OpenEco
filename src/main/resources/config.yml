@@ -119,6 +119,12 @@ pay:
   # Minimum amount a player can pay in one transaction (0 = no minimum)
   # Raising this helps suppress spammy micro-transfers on live servers.
   min-amount: 0.01
+  # Optional per-currency overrides for min-amount and confirm-above (case-insensitive currency id).
+  # Set a value to 0 to disable that rule for the specific currency even if the global value is > 0.
+  # per-currency:
+  #   gems:
+  #     min-amount: 1
+  #     confirm-above: 10
 
 notifications:
   offline-payments:
@@ -213,6 +219,10 @@ commands:
     enabled: true
     name: pay
     aliases: []
+  paytoggle:
+    enabled: true
+    name: paytoggle
+    aliases: []
   eco:
     enabled: true
     name: eco
@@ -269,6 +279,7 @@ messages:
   insufficient-funds: "<red>Insufficient funds."
   unknown-currency: "<red>The selected currency is not available right now."
   pay-balance-limit: "<red><player> has reached the maximum balance and cannot receive more money."
+  pay-receiver-blocked: "<red><player> is not accepting incoming payments right now."
   pay-too-low: "<red>Minimum payment amount is <yellow><min><red>."
   pay-cancelled: "<red>The payment was cancelled by a plugin."
   invalid-amount: "<red>Invalid amount. <gray><reason>"
@@ -284,6 +295,9 @@ messages:
   pay-received: "<green>You received <yellow><amount> <green>from <yellow><player><green>."
   pay-cooldown: "<red>Please wait <yellow><seconds>s <red>before paying again."
   pay-confirm-required: "<yellow>Send <white><amount> <yellow>to <white><player><yellow>? They receive <white><received><yellow>. <confirm> <gray>(or run the command again within <seconds>s)"
+  paytoggle-usage: "<red>Usage: /<command> [on|off]"
+  paytoggle-enabled: "<green>You are now accepting incoming /pay payments."
+  paytoggle-disabled: "<yellow>You are now blocking incoming /pay payments."
 
   eco-usage: "<red>Usage: /<command> <give|take|set|reset|delete|freeze|unfreeze|rename|info|supply|reload> <player> [amount] [currency]"
   eco-delete-usage: "<red>Usage: /<command> delete <player>"
@@ -322,6 +336,7 @@ messages:
   eco-info-uuid: "<gray>UUID: <white><uuid>"
   eco-info-system: "<gray>Type: <aqua>System account"
   eco-info-frozen: "<gray>Frozen: <white><status>"
+  eco-info-accepting-pay: "<gray>Accepting /pay: <white><status>"
   eco-info-last-seen: "<gray>Last seen: <white><last_seen>"
   eco-info-transactions: "<gray>Transactions: <white><count>"
   eco-info-balance-entry: "<gray>- <white><currency><gray>: <yellow><balance> <dark_gray>(<short>)"
@@ -381,4 +396,4 @@ messages:
   offline-payments-more: "<gray>... and <yellow><count> <gray>more. Use /history to see all of them."
 
 # Internal schema version used by OpenEco config migration. Do not remove unless resetting migrations.
-config-version: 3
+config-version: 4

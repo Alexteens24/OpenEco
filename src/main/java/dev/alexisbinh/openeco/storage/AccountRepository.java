@@ -202,6 +202,10 @@ public interface AccountRepository extends TransactionRepository {
         throw new UnsupportedOperationException("DB-authoritative mutations are not supported by this repository");
     }
 
+    default AccountStateOutcome executeSetPayBlocked(UUID accountId, boolean payBlocked, long timestampMs) throws SQLException {
+        throw new UnsupportedOperationException("DB-authoritative mutations are not supported by this repository");
+    }
+
     default AccountStateOutcome executeRename(UUID accountId, String newName, boolean allowSystemAccount,
                                               long timestampMs) throws SQLException {
         throw new UnsupportedOperationException("DB-authoritative mutations are not supported by this repository");

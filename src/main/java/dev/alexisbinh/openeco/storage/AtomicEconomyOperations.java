@@ -43,6 +43,7 @@ public final class AtomicEconomyOperations {
         SUCCESS,
         ACCOUNT_NOT_FOUND,
         FROZEN,
+        RECEIVER_BLOCKED,
         PROTECTED,
         INSUFFICIENT_FUNDS,
         BALANCE_LIMIT,
@@ -138,7 +139,8 @@ public final class AtomicEconomyOperations {
             BigDecimal received,
             BigDecimal tax,
             @Nullable BigDecimal maxBalance,
-            long timestampMs
+            long timestampMs,
+            boolean bypassPayToggle
     ) {}
 
     public record PayOutcome(

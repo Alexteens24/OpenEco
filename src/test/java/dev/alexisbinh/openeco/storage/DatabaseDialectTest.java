@@ -62,6 +62,7 @@ class DatabaseDialectTest {
         for (DatabaseDialect dialect : DatabaseDialect.values()) {
             String sql = dialect.upsertSql().toLowerCase(java.util.Locale.ROOT);
             assertTrue(sql.contains("is_system"), dialect.name());
+            assertTrue(sql.contains("pay_blocked"), dialect.name());
             assertFalse(sql.contains(",system)"), dialect.name());
         }
     }

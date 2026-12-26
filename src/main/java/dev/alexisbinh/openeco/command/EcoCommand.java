@@ -564,6 +564,9 @@ public class EcoCommand implements TabExecutor {
                     messages.sendOrDefault(sender, "eco-info-frozen",
                             "<gray>Frozen: <white><status>",
                             Placeholder.unparsed("status", target.isFrozen() ? "Yes" : "No"));
+                    messages.sendOrDefault(sender, "eco-info-accepting-pay",
+                            "<gray>Accepting /pay: <white><status>",
+                            Placeholder.unparsed("status", target.isPayBlocked() ? "No" : "Yes"));
                     messages.sendOrDefault(sender, "eco-info-last-seen",
                             "<gray>Last seen: <white><last_seen>",
                             Placeholder.unparsed("last_seen", lastSeenText));

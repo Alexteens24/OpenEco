@@ -36,6 +36,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -67,9 +68,22 @@ class RemoteTransactionsSchemaIntegrationTest {
         try {
             try (Connection conn = freshDs.getConnection()) {
                 assertEquals(List.of("id"), readPrimaryKeyColumns(conn), dialect.name() + " fresh PK");
+                assertTrue(hasColumn(conn, "accounts", "pay_blocked"), dialect.name() + " fresh pay_blocked column");
             }
         } finally {
             freshRepo.close();
+        }
+
+        // 1b. Legacy accounts table without pay_blocked upgrades cleanly with default FALSE
+        HikariDataSource legacyAccountsDs = RemoteStorageDataSource.create(dialect, config);
+        UUID legacyAccountId = UUID.randomUUID();
+        seedLegacyAccountsWithoutPayBlocked(legacyAccountsDs, legacyAccountId);
+        JdbcAccountRepository upgradedAccountsRepo = new JdbcAccountRepository(legacyAccountsDs, dialect, "openeco");
+        try {
+            assertFalse(upgradedAccountsRepo.loadAccount(legacyAccountId).orElseThrow().isPayBlocked(),
+                    dialect.name() + " legacy account pay_blocked must default to false");
+        } finally {
+            upgradedAccountsRepo.close();
         }
 
         // 2. Legacy 7-column table without PK upgrades cleanly and preserves existing rows
@@ -82,6 +96,7 @@ class RemoteTransactionsSchemaIntegrationTest {
         try {
             try (Connection conn = legacyDs.getConnection()) {
                 assertEquals(List.of("id"), readPrimaryKeyColumns(conn), dialect.name() + " upgraded PK");
+                assertTrue(hasColumn(conn, "accounts", "pay_blocked"), dialect.name() + " upgraded pay_blocked column");
             }
             assertEquals(3, upgradedRepo.countTransactions(), dialect.name());
             assertEquals(3, upgradedRepo.getTransactions(targetId, 10, 0).size(), dialect.name());
@@ -204,6 +219,28 @@ class RemoteTransactionsSchemaIntegrationTest {
         return config;
     }
 
+    private static void seedLegacyAccountsWithoutPayBlocked(HikariDataSource dataSource, UUID accountId)
+            throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP TABLE IF EXISTS transactions");
+            stmt.execute("DROP TABLE IF EXISTS account_balances");
+            stmt.execute("DROP TABLE IF EXISTS accounts");
+            stmt.execute("DROP TABLE IF EXISTS openeco_schema_meta");
+            stmt.execute("""
+                CREATE TABLE accounts (
+                    id         VARCHAR(36)   NOT NULL PRIMARY KEY,
+                    name       VARCHAR(16)   NOT NULL,
+                    balance    DECIMAL(30,8) NOT NULL DEFAULT 0,
+                    created_at BIGINT        NOT NULL,
+                    updated_at BIGINT        NOT NULL
+                )
+                """);
+            stmt.execute("INSERT INTO accounts(id,name,balance,created_at,updated_at) VALUES('"
+                    + accountId + "','LegacyUser',12.50,100,200)");
+        }
+    }
+
     private static void dropTransactionsTable(HikariDataSource dataSource) throws SQLException {
         try (Connection conn = dataSource.getConnection();
              Statement stmt = conn.createStatement()) {
@@ -242,6 +279,21 @@ class RemoteTransactionsSchemaIntegrationTest {
                 ps.executeBatch();
             }
         }
+    }
+
+    private static boolean hasColumn(Connection conn, String tableName, String columnName) throws SQLException {
+        DatabaseMetaData meta = conn.getMetaData();
+        String catalog = conn.getCatalog();
+        for (String t : List.of(tableName, tableName.toUpperCase(Locale.ROOT), tableName.toLowerCase(Locale.ROOT))) {
+            for (String c : List.of(columnName, columnName.toUpperCase(Locale.ROOT), columnName.toLowerCase(Locale.ROOT))) {
+                try (ResultSet rs = meta.getColumns(catalog, null, t, c)) {
+                    if (rs.next()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private static List<String> readPrimaryKeyColumns(Connection conn) throws SQLException {

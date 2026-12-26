@@ -570,6 +570,11 @@ final class EconomyOperations {
     }
 
     TransferPreviewResult previewTransfer(UUID fromId, UUID toId, String currencyId, BigDecimal rawAmount) {
+        return previewTransfer(fromId, toId, currencyId, rawAmount, false);
+    }
+
+    TransferPreviewResult previewTransfer(UUID fromId, UUID toId, String currencyId, BigDecimal rawAmount,
+                                          boolean bypassPayToggle) {
         EconomyConfigSnapshot currentConfig = configSupplier.get();
         CurrencyDefinition currency = resolveCurrency(currentConfig, currencyId);
         if (currency == null) {
@@ -663,6 +668,16 @@ final class EconomyOperations {
                 if (fromRecord.isFrozen() || toRecord.isFrozen()) {
                     return new TransferPreviewResult(
                             TransferPreviewResult.Status.FROZEN,
+                            scaled,
+                            received,
+                            tax,
+                            0,
+                            null);
+                }
+
+                if (toRecord.isPayBlocked() && !bypassPayToggle) {
+                    return new TransferPreviewResult(
+                            TransferPreviewResult.Status.RECEIVER_BLOCKED,
                             scaled,
                             received,
                             tax,
@@ -820,6 +835,10 @@ final class EconomyOperations {
     }
 
     PayResult pay(UUID fromId, UUID toId, String currencyId, BigDecimal rawAmount) {
+        return pay(fromId, toId, currencyId, rawAmount, false);
+    }
+
+    PayResult pay(UUID fromId, UUID toId, String currencyId, BigDecimal rawAmount, boolean bypassPayToggle) {
         EconomyConfigSnapshot currentConfig = configSupplier.get();
         CurrencyDefinition currency = resolveCurrency(currentConfig, currencyId);
         if (currency == null) {
@@ -859,7 +878,7 @@ final class EconomyOperations {
                 && !toId.equals(AccountService.TREASURY_ACCOUNT_ID);
 
         if (isDbAuthoritative()) {
-            return executeDbPay(fromId, toId, currency, scaled, received, tax, routeTax, currentConfig);
+            return executeDbPay(fromId, toId, currency, scaled, received, tax, routeTax, currentConfig, bypassPayToggle);
         }
 
         try (AccountLease treasuryLease = routeTax ? requireLease(AccountService.TREASURY_ACCOUNT_ID) : null;
@@ -889,6 +908,9 @@ final class EconomyOperations {
                     if (fromRecord.isFrozen() || toRecord.isFrozen()) {
                         return PayResult.frozen();
                     }
+                    if (toRecord.isPayBlocked() && !bypassPayToggle) {
+                        return PayResult.receiverBlocked();
+                    }
 
                     // Dispatched while all account locks are held. Two concurrent payments to the
                     // same recipient therefore cannot both observe a balance that satisfies a veto
@@ -906,6 +928,9 @@ final class EconomyOperations {
                     }
                     if (fromRecord.isFrozen() || toRecord.isFrozen()) {
                         return PayResult.frozen();
+                    }
+                    if (toRecord.isPayBlocked() && !bypassPayToggle) {
+                        return PayResult.receiverBlocked();
                     }
 
                     if (currentConfig.payCooldownMs() > 0) {
@@ -1054,10 +1079,11 @@ final class EconomyOperations {
     }
 
     private static BigDecimal scaledMinimumAmount(EconomyConfigSnapshot config, CurrencyDefinition currency) {
-        if (config.payMinAmount() == null) {
+        BigDecimal minAmount = config.payMinAmount(currency.id());
+        if (minAmount == null) {
             return null;
         }
-        return config.payMinAmount().setScale(currency.fractionalDigits(), RoundingMode.HALF_UP);
+        return minAmount.setScale(currency.fractionalDigits(), RoundingMode.HALF_UP);
     }
 
     private static BigDecimal computeTax(BigDecimal scaledAmount, EconomyConfigSnapshot config, CurrencyDefinition currency) {
@@ -1349,7 +1375,8 @@ final class EconomyOperations {
 
     private PayResult executeDbPay(UUID fromId, UUID toId, CurrencyDefinition currency,
                                    BigDecimal scaled, BigDecimal received, BigDecimal tax,
-                                   boolean routeTax, EconomyConfigSnapshot currentConfig) {
+                                   boolean routeTax, EconomyConfigSnapshot currentConfig,
+                                   boolean bypassPayToggle) {
         AccountRecord fromPreview = loadFreshPreview(fromId);
         AccountRecord toPreview = loadFreshPreview(toId);
         if (fromPreview == null || toPreview == null) {
@@ -1357,6 +1384,9 @@ final class EconomyOperations {
         }
         if (fromPreview.isFrozen() || toPreview.isFrozen()) {
             return PayResult.frozen();
+        }
+        if (toPreview.isPayBlocked() && !bypassPayToggle) {
+            return PayResult.receiverBlocked();
         }
 
         PayEvent event = new PayEvent(fromId, toId, scaled, tax, received, currency.id());
@@ -1390,7 +1420,8 @@ final class EconomyOperations {
                     received,
                     tax,
                     currency.maxBalance(),
-                    System.currentTimeMillis()));
+                    System.currentTimeMillis(),
+                    bypassPayToggle));
         } catch (SQLException e) {
             throw new OpenEcoApiException("Failed to execute atomic pay " + fromId + " -> " + toId, e);
         }
@@ -1398,6 +1429,7 @@ final class EconomyOperations {
             return switch (outcome.status()) {
                 case ACCOUNT_NOT_FOUND -> PayResult.accountNotFound();
                 case FROZEN -> PayResult.frozen();
+                case RECEIVER_BLOCKED -> PayResult.receiverBlocked();
                 case INSUFFICIENT_FUNDS -> PayResult.insufficientFunds();
                 case BALANCE_LIMIT -> PayResult.balanceLimit();
                 default -> PayResult.cancelled();

@@ -20,6 +20,14 @@ View the balance leaderboard via `/baltop`.
 Send money via `/pay`.
 </PermRow>
 
+<PermRow permission="openeco.command.paytoggle" defaultVal="true">
+Toggle receiving incoming `/pay` payments via `/paytoggle`.
+</PermRow>
+
+<PermRow permission="openeco.command.pay.bypass-toggle" defaultVal="op">
+Send `/pay` payments to players who blocked incoming payments via `/paytoggle`.
+</PermRow>
+
 <PermRow permission="openeco.command.history" defaultVal="true">
 View own transaction history via `/history`.
 </PermRow>

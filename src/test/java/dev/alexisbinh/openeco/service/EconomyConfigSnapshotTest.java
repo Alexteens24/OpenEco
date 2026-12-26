@@ -190,4 +190,81 @@ class EconomyConfigSnapshotTest {
 
         assertTrue(error.getMessage().contains("baltop.page-size"));
     }
+
+    @Test
+    void perCurrencyPayRulesOverrideGlobalCaseInsensitivelyAndZeroDisables() {
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("currencies.default", "openeco");
+        config.set("currencies.definitions.openeco.name-singular", "Dollar");
+        config.set("currencies.definitions.openeco.name-plural", "Dollars");
+        config.set("currencies.definitions.openeco.decimal-digits", 2);
+        config.set("currencies.definitions.gems.name-singular", "Gem");
+        config.set("currencies.definitions.gems.name-plural", "Gems");
+        config.set("currencies.definitions.gems.decimal-digits", 0);
+        config.set("currencies.definitions.tokens.name-singular", "Token");
+        config.set("currencies.definitions.tokens.name-plural", "Tokens");
+        config.set("currencies.definitions.tokens.decimal-digits", 2);
+        config.set("pay.min-amount", 0.50);
+        config.set("pay.confirm-above", 100.0);
+        config.set("pay.per-currency.GEMS.min-amount", 1);
+        config.set("pay.per-currency.GEMS.confirm-above", 10);
+        config.set("pay.per-currency.tokens.min-amount", 0);
+        config.set("pay.per-currency.tokens.confirm-above", 0);
+
+        EconomyConfigSnapshot snapshot = EconomyConfigSnapshot.from(config);
+
+        assertEquals(0, new BigDecimal("0.50").compareTo(snapshot.payMinAmount("openeco")));
+        assertEquals(0, new BigDecimal("100").compareTo(snapshot.payConfirmAbove("openeco")));
+        assertEquals(0, new BigDecimal("1").compareTo(snapshot.payMinAmount("gems")));
+        assertEquals(0, new BigDecimal("10").compareTo(snapshot.payConfirmAbove("GEMS")));
+        assertEquals(null, snapshot.payMinAmount("tokens"));
+        assertEquals(null, snapshot.payConfirmAbove("tokens"));
+    }
+
+    @Test
+    void invalidPerCurrencyPayRulesAreRejected() {
+        YamlConfiguration unknownCurrency = multiCurrencyPayConfig();
+        unknownCurrency.set("pay.per-currency.missing.min-amount", 1);
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> EconomyConfigSnapshot.from(unknownCurrency)).getMessage().contains("missing"));
+
+        YamlConfiguration unknownOption = multiCurrencyPayConfig();
+        unknownOption.set("pay.per-currency.gems.tax-percent", 5);
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> EconomyConfigSnapshot.from(unknownOption)).getMessage().contains("tax-percent"));
+
+        YamlConfiguration duplicateCase = multiCurrencyPayConfig();
+        duplicateCase.set("pay.per-currency.gems.min-amount", 1);
+        duplicateCase.set("pay.per-currency.GEMS.min-amount", 2);
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> EconomyConfigSnapshot.from(duplicateCase)).getMessage().contains("Duplicate"));
+
+        YamlConfiguration negative = multiCurrencyPayConfig();
+        negative.set("pay.per-currency.gems.min-amount", -1);
+        assertThrows(IllegalArgumentException.class, () -> EconomyConfigSnapshot.from(negative));
+
+        YamlConfiguration nan = multiCurrencyPayConfig();
+        nan.set("pay.per-currency.gems.confirm-above", Double.NaN);
+        assertThrows(IllegalArgumentException.class, () -> EconomyConfigSnapshot.from(nan));
+
+        YamlConfiguration inf = multiCurrencyPayConfig();
+        inf.set("pay.per-currency.gems.min-amount", Double.POSITIVE_INFINITY);
+        assertThrows(IllegalArgumentException.class, () -> EconomyConfigSnapshot.from(inf));
+
+        YamlConfiguration text = multiCurrencyPayConfig();
+        text.set("pay.per-currency.gems.min-amount", "ten");
+        assertThrows(IllegalArgumentException.class, () -> EconomyConfigSnapshot.from(text));
+    }
+
+    private static YamlConfiguration multiCurrencyPayConfig() {
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("currencies.default", "openeco");
+        config.set("currencies.definitions.openeco.name-singular", "Dollar");
+        config.set("currencies.definitions.openeco.name-plural", "Dollars");
+        config.set("currencies.definitions.openeco.decimal-digits", 2);
+        config.set("currencies.definitions.gems.name-singular", "Gem");
+        config.set("currencies.definitions.gems.name-plural", "Gems");
+        config.set("currencies.definitions.gems.decimal-digits", 0);
+        return config;
+    }
 }

@@ -769,6 +769,7 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
             case INVALID_AMOUNT -> TransferResult.Status.INVALID_AMOUNT;
             case SELF_TRANSFER -> TransferResult.Status.SELF_TRANSFER;
             case FROZEN -> TransferResult.Status.FROZEN;
+            case RECEIVER_BLOCKED -> TransferResult.Status.RECEIVER_BLOCKED;
         };
     }
 

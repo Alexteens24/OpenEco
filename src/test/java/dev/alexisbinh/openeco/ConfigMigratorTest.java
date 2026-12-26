@@ -267,11 +267,13 @@ class ConfigMigratorTest {
 
         YamlConfiguration upgraded = ConfigMigrator.rewrite(v1, loadBundledDefaultConfig());
 
-        assertEquals(3, upgraded.getInt("config-version"));
+        assertEquals(4, upgraded.getInt("config-version"));
         assertEquals(1000, upgraded.getInt("number-format.suffixes.k"));
         assertEquals(1, upgraded.getInt("number-format.short-decimal-digits"));
         assertFalse(upgraded.getBoolean("baltop.short-format"));
         assertEquals("handoff", upgraded.getString("cross-server.write-mode"));
+        assertTrue(upgraded.getBoolean("commands.paytoggle.enabled"));
+        assertTrue(upgraded.contains("messages.pay-receiver-blocked"));
     }
 
     @Test
@@ -282,8 +284,32 @@ class ConfigMigratorTest {
 
         YamlConfiguration upgraded = ConfigMigrator.rewrite(v2, loadBundledDefaultConfig());
 
-        assertEquals(3, upgraded.getInt("config-version"));
+        assertEquals(4, upgraded.getInt("config-version"));
         assertEquals("handoff", upgraded.getString("cross-server.write-mode"));
+        assertTrue(upgraded.getBoolean("commands.paytoggle.enabled"));
+    }
+
+    @Test
+    void upgradingFromConfigVersion3AddsPayToggleDefaults() {
+        YamlConfiguration v3 = loadBundledDefaultConfig();
+        v3.set("config-version", 3);
+        v3.set("commands.paytoggle", null);
+        v3.set("messages.pay-receiver-blocked", null);
+        v3.set("messages.paytoggle-usage", null);
+        v3.set("messages.paytoggle-enabled", null);
+        v3.set("messages.paytoggle-disabled", null);
+        v3.set("messages.eco-info-accepting-pay", null);
+
+        YamlConfiguration upgraded = ConfigMigrator.rewrite(v3, loadBundledDefaultConfig());
+
+        assertEquals(4, upgraded.getInt("config-version"));
+        assertTrue(upgraded.getBoolean("commands.paytoggle.enabled"));
+        assertEquals("paytoggle", upgraded.getString("commands.paytoggle.name"));
+        assertTrue(upgraded.contains("messages.pay-receiver-blocked"));
+        assertTrue(upgraded.contains("messages.paytoggle-usage"));
+        assertTrue(upgraded.contains("messages.paytoggle-enabled"));
+        assertTrue(upgraded.contains("messages.paytoggle-disabled"));
+        assertTrue(upgraded.contains("messages.eco-info-accepting-pay"));
     }
 
     private static YamlConfiguration loadBundledDefaultConfig() {

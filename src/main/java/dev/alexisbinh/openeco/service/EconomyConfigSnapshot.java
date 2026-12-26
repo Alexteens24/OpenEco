@@ -19,12 +19,15 @@ package dev.alexisbinh.openeco.service;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 
 record EconomyConfigSnapshot(
@@ -36,7 +39,7 @@ record EconomyConfigSnapshot(
         BigDecimal startingBalance,
         long payCooldownMs,
         BigDecimal payTaxRate,
-        BigDecimal payMinAmount,
+        @Nullable BigDecimal payMinAmount,
         BigDecimal maxBalance,
         long balTopCacheTtlMs,
         int balTopPageSize,
@@ -45,13 +48,21 @@ record EconomyConfigSnapshot(
         int historyRetentionDays,
         TaxDestination taxDestination,
         String treasuryAccountName,
-        BigDecimal payConfirmAbove,
+        @Nullable BigDecimal payConfirmAbove,
         long payConfirmTimeoutMs,
         boolean offlinePaymentNotificationsEnabled,
         int offlinePaymentNotificationMaxLines,
         int offlinePaymentNotificationMaxAgeDays,
-        NumberSuffixes numberSuffixes
+        NumberSuffixes numberSuffixes,
+        Map<String, PayCurrencyRule> payCurrencyOverrides
 ) {
+
+    record PayCurrencyRule(
+            boolean hasMinAmount,
+            @Nullable BigDecimal minAmount,
+            boolean hasConfirmAbove,
+            @Nullable BigDecimal confirmAbove
+    ) {}
 
     static EconomyConfigSnapshot from(FileConfiguration config) {
         Objects.requireNonNull(config, "config");
@@ -92,6 +103,8 @@ record EconomyConfigSnapshot(
         }
         long payConfirmTimeoutMs = confirmTimeoutSeconds * 1000L;
 
+        Map<String, PayCurrencyRule> payCurrencyOverrides = parsePayCurrencyOverrides(config, currencies);
+
         return new EconomyConfigSnapshot(
                                 currencies,
                                 defaultCurrency.id(),
@@ -115,7 +128,87 @@ record EconomyConfigSnapshot(
                 config.getBoolean("notifications.offline-payments.enabled", true),
                 positiveInt(config, "notifications.offline-payments.max-lines", 5),
                 positiveInt(config, "notifications.offline-payments.max-age-days", 30),
-                NumberSuffixes.from(config));
+                NumberSuffixes.from(config),
+                payCurrencyOverrides);
+    }
+
+    @Nullable BigDecimal payMinAmount(@Nullable String currencyId) {
+        if (currencyId == null) {
+            return payMinAmount;
+        }
+        PayCurrencyRule rule = payCurrencyOverrides.get(currencyId.trim().toLowerCase(Locale.ROOT));
+        if (rule != null && rule.hasMinAmount()) {
+            return rule.minAmount();
+        }
+        return payMinAmount;
+    }
+
+    @Nullable BigDecimal payConfirmAbove(@Nullable String currencyId) {
+        if (currencyId == null) {
+            return payConfirmAbove;
+        }
+        PayCurrencyRule rule = payCurrencyOverrides.get(currencyId.trim().toLowerCase(Locale.ROOT));
+        if (rule != null && rule.hasConfirmAbove()) {
+            return rule.confirmAbove();
+        }
+        return payConfirmAbove;
+    }
+
+    private static Map<String, PayCurrencyRule> parsePayCurrencyOverrides(FileConfiguration config,
+                                                                          CurrencyRegistry currencies) {
+        if (!config.contains("pay.per-currency") || config.get("pay.per-currency") == null) {
+            return Map.of();
+        }
+        ConfigurationSection section = config.getConfigurationSection("pay.per-currency");
+        if (section == null) {
+            throw new IllegalArgumentException("pay.per-currency must be a mapping of currency ids to settings");
+        }
+        Map<String, PayCurrencyRule> overrides = new LinkedHashMap<>();
+        for (String rawId : section.getKeys(false)) {
+            CurrencyDefinition currency = currencies.find(rawId)
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "Unknown currency '" + rawId + "' in pay.per-currency." + rawId));
+            String lookupKey = currency.id().toLowerCase(Locale.ROOT);
+            if (overrides.containsKey(lookupKey)) {
+                throw new IllegalArgumentException("Duplicate currency '" + rawId + "' in pay.per-currency");
+            }
+            ConfigurationSection entry = section.getConfigurationSection(rawId);
+            String root = "pay.per-currency." + rawId + ".";
+            if (entry == null) {
+                throw new IllegalArgumentException("pay.per-currency." + rawId + " must be a mapping");
+            }
+            for (String option : entry.getKeys(false)) {
+                if (!option.equals("min-amount") && !option.equals("confirm-above")) {
+                    throw new IllegalArgumentException("Unknown option '" + option + "' in " + root + option);
+                }
+            }
+            boolean hasMinAmount = entry.contains("min-amount");
+            BigDecimal minAmount = null;
+            if (hasMinAmount) {
+                double min = readNonNegativeFiniteDouble(entry, "min-amount", root + "min-amount");
+                minAmount = min > 0
+                        ? BigDecimal.valueOf(min).setScale(currency.fractionalDigits(), RoundingMode.HALF_UP)
+                        : null;
+            }
+            boolean hasConfirmAbove = entry.contains("confirm-above");
+            BigDecimal confirmAbove = null;
+            if (hasConfirmAbove) {
+                double confirm = readNonNegativeFiniteDouble(entry, "confirm-above", root + "confirm-above");
+                confirmAbove = confirm > 0 ? BigDecimal.valueOf(confirm) : null;
+            }
+            overrides.put(lookupKey, new PayCurrencyRule(hasMinAmount, minAmount, hasConfirmAbove, confirmAbove));
+        }
+        return Map.copyOf(overrides);
+    }
+
+    private static double readNonNegativeFiniteDouble(ConfigurationSection section, String key, String path) {
+        Object raw = section.get(key);
+        if (!(raw instanceof Number number)) {
+            throw new IllegalArgumentException(path + " must be a finite non-negative number");
+        }
+        double value = number.doubleValue();
+        requireFiniteRange(value, path, 0.0, Double.MAX_VALUE);
+        return value;
     }
 
     private static TaxDestination parseTaxDestination(String raw) {

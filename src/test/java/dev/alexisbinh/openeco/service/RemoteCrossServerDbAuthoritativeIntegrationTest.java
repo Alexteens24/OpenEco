@@ -112,9 +112,17 @@ class RemoteCrossServerDbAuthoritativeIntegrationTest {
             assertTrue(repoA.loadAccount(target).orElseThrow().isFrozen(), dialect.name() + " frozen preserved");
             assertTrue(serverA.unfreezeAccount(target), dialect.name() + " unfreeze");
 
-            // 4. Rename and delete across servers
+            // 4. Rename and pay_blocked enforcement across servers
             assertEquals(AccountService.RenameAccountStatus.RENAMED, serverB.renameAccountDetailed(target, "TargetNew"));
             assertEquals("TargetNew", repoA.loadAccount(target).orElseThrow().getLastKnownName(), dialect.name() + " rename");
+            assertTrue(serverA.setPayBlocked(target, true), dialect.name() + " setPayBlocked true");
+            assertEquals(PayResult.Status.RECEIVER_BLOCKED,
+                    serverB.pay(payer, target, "openeco", new BigDecimal("1.00"), false).getStatus(),
+                    dialect.name() + " blocked pay rejected");
+            assertTrue(serverB.pay(payer, target, "openeco", new BigDecimal("1.00"), true).isSuccess(),
+                    dialect.name() + " bypass pay allowed");
+            assertEquals(java.util.Optional.of(false), serverB.togglePayBlocked(target),
+                    dialect.name() + " togglePayBlocked back to false");
 
             // 5. Concurrent reverse pays + shared Server-Treasury delta credits
             UUID alice = UUID.randomUUID();

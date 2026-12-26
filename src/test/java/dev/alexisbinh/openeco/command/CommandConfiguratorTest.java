@@ -57,7 +57,7 @@ import static org.mockito.Mockito.when;
 class CommandConfiguratorTest {
 
     private static final List<String> IDS =
-            List.of("balance", "baltop", "pay", "eco", "history", "openecomigrate");
+            List.of("balance", "baltop", "pay", "paytoggle", "eco", "history", "openecomigrate");
 
     private FakeCommands commands;
     private final List<String> warnings = new ArrayList<>();
@@ -103,6 +103,7 @@ class CommandConfiguratorTest {
         assertRegistered("balance", "bal", "money");
         assertRegistered("baltop", "balancetop", "moneytop");
         assertRegistered("pay");
+        assertRegistered("paytoggle");
         assertRegistered("eco", "economy");
         assertRegistered("history", "txhistory", "ecohistory");
         assertRegistered("openecomigrate");
@@ -121,6 +122,7 @@ class CommandConfiguratorTest {
 
         assertRegistered("balance", "bal", "money");
         assertRegistered("pay");
+        assertRegistered("paytoggle");
         assertRegistered("eco", "economy");
         assertTrue(warnings.isEmpty(), () -> "unexpected warnings: " + warnings);
     }

@@ -217,6 +217,8 @@ public class OpenEcoPlugin extends JavaPlugin {
                 new BalTopCommand(this, service, messages, uiRouter), "openeco.command.baltop"));
         commands.put("pay", new CommandBridge("pay",
                 new PayCommand(this, service, messages, uiRouter), "openeco.command.pay"));
+        commands.put("paytoggle", new CommandBridge("paytoggle",
+                new PayToggleCommand(this, service, messages), "openeco.command.paytoggle"));
         commands.put("eco", new CommandBridge("eco",
                 new EcoCommand(service, this, messages), EcoCommand::hasAnySubcommandPermission));
         commands.put("history", new CommandBridge("history",

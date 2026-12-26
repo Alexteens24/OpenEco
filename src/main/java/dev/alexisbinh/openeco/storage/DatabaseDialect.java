@@ -25,9 +25,9 @@ public enum DatabaseDialect {
     SQLITE {
         @Override
         public String upsertSql() {
-            return "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system) VALUES(?,?,?,?,?,?,?,?) "
+            return "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system,pay_blocked) VALUES(?,?,?,?,?,?,?,?,?) "
                  + "ON CONFLICT(id) DO UPDATE SET "
-                 + "name=excluded.name, normalized_name=excluded.normalized_name, balance=excluded.balance, updated_at=excluded.updated_at, frozen=excluded.frozen, is_system=excluded.is_system";
+                 + "name=excluded.name, normalized_name=excluded.normalized_name, balance=excluded.balance, updated_at=excluded.updated_at, frozen=excluded.frozen, is_system=excluded.is_system, pay_blocked=excluded.pay_blocked";
         }
 
         @Override
@@ -59,7 +59,7 @@ public enum DatabaseDialect {
     H2 {
         @Override
         public String upsertSql() {
-            return "MERGE INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system) KEY(id) VALUES(?,?,?,?,?,?,?,?)";
+            return "MERGE INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system,pay_blocked) KEY(id) VALUES(?,?,?,?,?,?,?,?,?)";
         }
 
         @Override
@@ -92,9 +92,9 @@ public enum DatabaseDialect {
 
         @Override
         public String upsertSql() {
-            return "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system) VALUES(?,?,?,?,?,?,?,?) AS new "
+            return "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system,pay_blocked) VALUES(?,?,?,?,?,?,?,?,?) AS new "
                  + "ON DUPLICATE KEY UPDATE "
-                 + "name=new.name, normalized_name=new.normalized_name, balance=new.balance, updated_at=new.updated_at, frozen=new.frozen, is_system=new.is_system";
+                 + "name=new.name, normalized_name=new.normalized_name, balance=new.balance, updated_at=new.updated_at, frozen=new.frozen, is_system=new.is_system, pay_blocked=new.pay_blocked";
         }
 
         @Override
@@ -126,9 +126,9 @@ public enum DatabaseDialect {
     MARIADB {
         @Override
         public String upsertSql() {
-            return "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system) VALUES(?,?,?,?,?,?,?,?) "
+            return "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system,pay_blocked) VALUES(?,?,?,?,?,?,?,?,?) "
                  + "ON DUPLICATE KEY UPDATE "
-                 + "name=VALUES(name), normalized_name=VALUES(normalized_name), balance=VALUES(balance), updated_at=VALUES(updated_at), frozen=VALUES(frozen), is_system=VALUES(is_system)";
+                 + "name=VALUES(name), normalized_name=VALUES(normalized_name), balance=VALUES(balance), updated_at=VALUES(updated_at), frozen=VALUES(frozen), is_system=VALUES(is_system), pay_blocked=VALUES(pay_blocked)";
         }
 
         @Override
@@ -155,9 +155,9 @@ public enum DatabaseDialect {
     POSTGRESQL {
         @Override
         public String upsertSql() {
-            return "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system) VALUES(?,?,?,?,?,?,?,?) "
+            return "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system,pay_blocked) VALUES(?,?,?,?,?,?,?,?,?) "
                  + "ON CONFLICT(id) DO UPDATE SET "
-                 + "name=excluded.name, normalized_name=excluded.normalized_name, balance=excluded.balance, updated_at=excluded.updated_at, frozen=excluded.frozen, is_system=excluded.is_system";
+                 + "name=excluded.name, normalized_name=excluded.normalized_name, balance=excluded.balance, updated_at=excluded.updated_at, frozen=excluded.frozen, is_system=excluded.is_system, pay_blocked=excluded.pay_blocked";
         }
 
         @Override

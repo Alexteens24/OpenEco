@@ -669,6 +669,82 @@ class EconomyOperationsTest {
     }
 
     @Test
+    void payBlockedRecipientRejectsPayAndPreviewUnlessBypassedButAllowsDepositAndDirectTransfer() {
+        AccountRecord recipient = registry.getLiveRecord(bobId);
+        synchronized (recipient) {
+            recipient.setPayBlocked(true);
+        }
+
+        TransferPreviewResult blockedPreview = ops.previewTransfer(aliceId, bobId, config.currencyId(), new BigDecimal("1.00"), false);
+        assertEquals(TransferPreviewResult.Status.RECEIVER_BLOCKED, blockedPreview.status());
+        TransferPreviewResult bypassedPreview = ops.previewTransfer(aliceId, bobId, config.currencyId(), new BigDecimal("1.00"), true);
+        assertEquals(TransferPreviewResult.Status.ALLOWED, bypassedPreview.status());
+
+        PayResult blockedPay = ops.pay(aliceId, bobId, config.currencyId(), new BigDecimal("1.00"), false);
+        assertEquals(PayResult.Status.RECEIVER_BLOCKED, blockedPay.getStatus());
+        assertTrue(logged.isEmpty());
+
+        assertTrue(ops.deposit(bobId, new BigDecimal("2.00")).transactionSuccess());
+        assertTrue(ops.directTransfer(aliceId, bobId, new BigDecimal("1.00")).isSuccess());
+        assertTrue(ops.pay(aliceId, bobId, config.currencyId(), new BigDecimal("1.00"), true).isSuccess());
+        assertEquals(0, new BigDecimal("8.00").compareTo(registry.getLiveRecord(aliceId).getBalance()));
+        assertEquals(0, new BigDecimal("9.00").compareTo(registry.getLiveRecord(bobId).getBalance()));
+    }
+
+    @Test
+    void payBlockedEnabledInsidePayEventIsRejectedOnPostEventRecheck() {
+        ops = buildOps(event -> {
+            if (event instanceof PayEvent) {
+                registry.getLiveRecord(bobId).setPayBlocked(true);
+            }
+        });
+
+        PayResult result = ops.pay(aliceId, bobId, config.currencyId(), new BigDecimal("1.00"), false);
+
+        assertEquals(PayResult.Status.RECEIVER_BLOCKED, result.getStatus());
+        assertEquals(0, new BigDecimal("10.00").compareTo(registry.getLiveRecord(aliceId).getBalance()));
+        assertEquals(0, new BigDecimal("5.00").compareTo(registry.getLiveRecord(bobId).getBalance()));
+        assertTrue(logged.isEmpty());
+    }
+
+    @Test
+    void payUsesPerCurrencyMinimumAmountAndZeroOverrideDisablesGlobalMinimum() {
+        YamlConfiguration cfg = new YamlConfiguration();
+        cfg.set("currencies.default", "coins");
+        cfg.set("currencies.definitions.coins.name-singular", "Coin");
+        cfg.set("currencies.definitions.coins.name-plural", "Coins");
+        cfg.set("currencies.definitions.coins.decimal-digits", 2);
+        cfg.set("currencies.definitions.gems.name-singular", "Gem");
+        cfg.set("currencies.definitions.gems.name-plural", "Gems");
+        cfg.set("currencies.definitions.gems.decimal-digits", 2);
+        cfg.set("currencies.definitions.tokens.name-singular", "Token");
+        cfg.set("currencies.definitions.tokens.name-plural", "Tokens");
+        cfg.set("currencies.definitions.tokens.decimal-digits", 2);
+        cfg.set("pay.min-amount", 0.50);
+        cfg.set("pay.per-currency.gems.min-amount", 2.00);
+        cfg.set("pay.per-currency.tokens.min-amount", 0);
+        config = EconomyConfigSnapshot.from(cfg);
+
+        registry.clear();
+        registry.create(new AccountRecord(aliceId, "Alice", "coins",
+                Map.of("coins", new BigDecimal("10.00"), "gems", new BigDecimal("10.00"), "tokens", new BigDecimal("10.00")), 1L, 1L));
+        registry.create(new AccountRecord(bobId, "Bob", "coins",
+                Map.of("coins", BigDecimal.ZERO, "gems", BigDecimal.ZERO, "tokens", BigDecimal.ZERO), 1L, 1L));
+        ops = buildOps(event -> { });
+
+        PayResult gemsTooLow = ops.pay(aliceId, bobId, "gems", new BigDecimal("1.00"));
+        assertEquals(PayResult.Status.TOO_LOW, gemsTooLow.getStatus());
+        assertEquals(0, new BigDecimal("2.00").compareTo(gemsTooLow.getMinimumAmount()));
+
+        PayResult coinsTooLow = ops.pay(aliceId, bobId, "coins", new BigDecimal("0.25"));
+        assertEquals(PayResult.Status.TOO_LOW, coinsTooLow.getStatus());
+        assertEquals(0, new BigDecimal("0.50").compareTo(coinsTooLow.getMinimumAmount()));
+
+        PayResult tokensAllowed = ops.pay(aliceId, bobId, "tokens", new BigDecimal("0.01"));
+        assertEquals(PayResult.Status.SUCCESS, tokensAllowed.getStatus());
+    }
+
+    @Test
     void directTransfer_bypassesPayTaxAndCooldown() {
         config = configWith(10.0, 60, null, 2, 0.10);
         ConcurrentHashMap<UUID, Long> cooldownMap = new ConcurrentHashMap<>();

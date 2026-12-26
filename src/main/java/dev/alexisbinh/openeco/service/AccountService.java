@@ -637,6 +637,10 @@ public class AccountService {
         return economyOperations.pay(fromId, toId, currencyId, rawAmount);
     }
 
+    public PayResult pay(UUID fromId, UUID toId, String currencyId, BigDecimal rawAmount, boolean bypassPayToggle) {
+        return economyOperations.pay(fromId, toId, currencyId, rawAmount, bypassPayToggle);
+    }
+
     /** Atomic peer transfer without pay cooldown, tax, or cancellable pay events. */
     public DirectTransferResult directTransfer(UUID fromId, UUID toId, BigDecimal rawAmount) {
         return directTransfer(fromId, toId, config.currencyId(), rawAmount);
@@ -660,6 +664,11 @@ public class AccountService {
 
     public TransferPreviewResult previewTransfer(UUID fromId, UUID toId, String currencyId, BigDecimal amount) {
         return economyOperations.previewTransfer(fromId, toId, currencyId, amount);
+    }
+
+    public TransferPreviewResult previewTransfer(UUID fromId, UUID toId, String currencyId, BigDecimal amount,
+                                                 boolean bypassPayToggle) {
+        return economyOperations.previewTransfer(fromId, toId, currencyId, amount, bypassPayToggle);
     }
 
     // ── Transaction history ──────────────────────────────────────────────────
@@ -864,6 +873,73 @@ public class AccountService {
         }
     }
 
+    // ── Pay toggle ───────────────────────────────────────────────────────────
+
+    public boolean isPayBlocked(UUID id) {
+        try (AccountLease lease = lazyAccountLoader.acquireAccountLease(id)) {
+            return lease != null && lease.record().isPayBlocked();
+        }
+    }
+
+    public boolean setPayBlocked(UUID id, boolean payBlocked) {
+        if (isDbAuthoritativeCrossServerEnabled()) {
+            long now = System.currentTimeMillis();
+            dev.alexisbinh.openeco.storage.AtomicEconomyOperations.AccountStateOutcome outcome;
+            try {
+                outcome = repository.executeSetPayBlocked(id, payBlocked, now);
+            } catch (SQLException e) {
+                throw new OpenEcoApiException("Failed to update pay toggle state for " + id, e);
+            }
+            if (!outcome.isSuccess()) {
+                return false;
+            }
+            AccountRecord live = accountRegistry.getLiveRecord(id);
+            if (live != null) {
+                live.applyCommittedPayBlocked(payBlocked, outcome.newVersion(), outcome.updatedAt());
+            }
+            return true;
+        }
+        try (AccountLease lease = lazyAccountLoader.acquireAccountLease(id)) {
+            if (lease == null) return false;
+            AccountRecord record = lease.record();
+            synchronized (record) {
+                if (!accountRegistry.isLive(id, record)) return false;
+                if (record.isSystemAccount()) return false;
+                record.setPayBlocked(payBlocked);
+                return true;
+            }
+        }
+    }
+
+    /** Toggles {@code pay_blocked} and returns the new state, or empty if the account is missing or protected. */
+    public Optional<Boolean> togglePayBlocked(UUID id) {
+        if (isDbAuthoritativeCrossServerEnabled()) {
+            AccountRecord loaded;
+            try {
+                loaded = repository.loadAccount(id).orElse(null);
+            } catch (SQLException e) {
+                throw new OpenEcoApiException("Failed to load pay toggle state for " + id, e);
+            }
+            if (loaded == null || loaded.isSystemAccount()) {
+                return Optional.empty();
+            }
+            boolean nextBlocked = !loaded.isPayBlocked();
+            return setPayBlocked(id, nextBlocked) ? Optional.of(nextBlocked) : Optional.empty();
+        }
+        try (AccountLease lease = lazyAccountLoader.acquireAccountLease(id)) {
+            if (lease == null) return Optional.empty();
+            AccountRecord record = lease.record();
+            synchronized (record) {
+                if (!accountRegistry.isLive(id, record) || record.isSystemAccount()) {
+                    return Optional.empty();
+                }
+                boolean nextBlocked = !record.isPayBlocked();
+                record.setPayBlocked(nextBlocked);
+                return Optional.of(nextBlocked);
+            }
+        }
+    }
+
     // ── Formatting / currency ─────────────────────────────────────────────────
 
     public String format(BigDecimal amount) {
@@ -927,9 +1003,11 @@ public class AccountService {
     public long getPayCooldownMs() { return config.payCooldownMs(); }
     public BigDecimal getPayTaxRate() { return config.payTaxRate(); }
     public BigDecimal getPayMinAmount() { return config.payMinAmount(); }
+    public @Nullable BigDecimal getPayMinAmount(String currencyId) { return config.payMinAmount(currencyId); }
     public boolean isTreasuryTaxRoutingEnabled() { return config.taxDestination() == TaxDestination.TREASURY; }
     public String getTreasuryAccountName() { return config.treasuryAccountName(); }
     public @Nullable BigDecimal getPayConfirmAbove() { return config.payConfirmAbove(); }
+    public @Nullable BigDecimal getPayConfirmAbove(String currencyId) { return config.payConfirmAbove(currencyId); }
     public long getPayConfirmTimeoutMs() { return config.payConfirmTimeoutMs(); }
     public boolean isOfflinePaymentNotificationsEnabled() {
         return config.offlinePaymentNotificationsEnabled();

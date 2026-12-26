@@ -70,6 +70,7 @@ permissions:
       openeco.migrator.admin: true
       openeco.command.balance.others: true
       openeco.command.history.others: true
+      openeco.command.pay.bypass-toggle: true
   openeco.migrator.admin:
     description: Use /openecomigrate (economy import and storage migration)
     default: op
@@ -90,6 +91,12 @@ permissions:
   openeco.command.pay:
     description: Pay another player
     default: true
+  openeco.command.paytoggle:
+    description: Toggle receiving incoming /pay payments
+    default: true
+  openeco.command.pay.bypass-toggle:
+    description: Send /pay payments to players who disabled receiving them
+    default: op
   openeco.command.eco.give:
     description: Give money to a player
     default: op

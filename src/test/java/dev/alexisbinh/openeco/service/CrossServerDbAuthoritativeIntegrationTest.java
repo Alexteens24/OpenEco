@@ -401,6 +401,54 @@ class CrossServerDbAuthoritativeIntegrationTest {
         assertEquals(0, live.getBalance("openeco").compareTo(new BigDecimal("40.00")));
     }
 
+    @Test
+    void payBlockedSyncsAndBlocksPayAcrossDbAuthoritativeServersAndPreservesInSnapshots() throws Exception {
+        String dbFile = tempDir.resolve("cross-paytoggle").toString();
+        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        AccountService serverA = new AccountService(repoA, Logger.getLogger("ServerA"), "server-a",
+                dbAuthoritativeConfig(false), event -> {});
+        AccountService serverB = new AccountService(repoB, Logger.getLogger("ServerB"), "server-b",
+                dbAuthoritativeConfig(false), event -> {});
+        try {
+            UUID payer = UUID.randomUUID();
+            UUID target = UUID.randomUUID();
+            assertEquals(AccountService.CreateAccountStatus.CREATED, serverA.createAccountDetailed(payer, "Payer"));
+            assertEquals(AccountService.CreateAccountStatus.CREATED, serverA.createAccountDetailed(target, "Target"));
+            assertTrue(serverA.deposit(payer, "openeco", new BigDecimal("50.00")).transactionSuccess());
+
+            // Pre-warm target cache on server B with pay_blocked = false.
+            assertFalse(serverB.isPayBlocked(target));
+
+            // Server A blocks incoming /pay; server B must observe it in the DB transaction.
+            assertTrue(serverA.setPayBlocked(target, true));
+            assertEquals(PayResult.Status.RECEIVER_BLOCKED,
+                    serverB.pay(payer, target, "openeco", new BigDecimal("10.00"), false).getStatus());
+            assertTrue(serverB.pay(payer, target, "openeco", new BigDecimal("10.00"), true).isSuccess());
+            assertTrue(serverB.deposit(target, "openeco", new BigDecimal("5.00")).transactionSuccess());
+
+            // Snapshot / overwriteFrom / overwriteIfNotStale preserve payBlocked.
+            AccountRecord fromDb = repoA.loadAccount(target).orElseThrow();
+            assertTrue(fromDb.isPayBlocked());
+            assertTrue(fromDb.snapshot().isPayBlocked());
+            AccountRecord copy = new AccountRecord(target, "Target", BigDecimal.ZERO, 1L, 1L);
+            copy.overwriteFrom(fromDb);
+            assertTrue(copy.isPayBlocked());
+            AccountRecord targetLive = new AccountRecord(target, "Target", BigDecimal.ZERO, 1L, 1L);
+            assertTrue(targetLive.overwriteIfNotStale(fromDb));
+            assertTrue(targetLive.isPayBlocked());
+
+            // Toggle on server B reads fresh DB state (true -> false).
+            assertEquals(java.util.Optional.of(false), serverB.togglePayBlocked(target));
+            assertTrue(serverA.pay(payer, target, "openeco", new BigDecimal("5.00"), false).isSuccess());
+        } finally {
+            serverA.shutdown();
+            serverB.shutdown();
+            repoA.close();
+            repoB.close();
+        }
+    }
+
     private static int runPays(CountDownLatch start, AccountService service,
                                UUID from, UUID to, int count) throws InterruptedException {
         start.await();

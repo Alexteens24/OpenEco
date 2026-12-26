@@ -204,6 +204,18 @@ How long a pending `/pay` confirmation stays valid before the player must start 
 Minimum amount per `/pay` transaction. `0` means no minimum.
 </ConfigProperty>
 
+<ConfigGroup name="per-currency.&lt;currency-id&gt;">
+
+<ConfigProperty name="min-amount" value="(inherits pay.min-amount)" type="number">
+Optional per-currency minimum amount for `/pay` (currency ID matching is case-insensitive). Set to `0` to disable the minimum for this currency even when the global `pay.min-amount` is greater than `0`.
+</ConfigProperty>
+
+<ConfigProperty name="confirm-above" value="(inherits pay.confirm-above)" type="number">
+Optional per-currency confirmation threshold for `/pay` (currency ID matching is case-insensitive). Set to `0` to disable confirmation for this currency even when the global `pay.confirm-above` is greater than `0`.
+</ConfigProperty>
+
+</ConfigGroup>
+
 </ConfigGroup>
 
 <ConfigGroup name="notifications">
@@ -331,7 +343,7 @@ Namespace for the always-available long form of every command, for example `/ope
 <ConfigGroup name="&lt;command&gt;">
 
 <ConfigProperty name="enabled" value="true" type="boolean">
-Set to `false` to remove a command completely, aliases included. `&lt;command&gt;` is one of `balance`, `baltop`, `pay`, `eco`, `history`, `openecomigrate`. Disabling `eco` also removes `/eco reload`, so later config changes need a restart. **Restart required.**
+Set to `false` to remove a command completely, aliases included. `&lt;command&gt;` is one of `balance`, `baltop`, `pay`, `paytoggle`, `eco`, `history`, `openecomigrate`. Disabling `eco` also removes `/eco reload`, so later config changes need a restart. **Restart required.**
 </ConfigProperty>
 
 <ConfigProperty name="name" value="&lt;command&gt;" type="string">
@@ -453,6 +465,10 @@ commands:
   pay:
     enabled: true
     name: pay
+    aliases: []
+  paytoggle:
+    enabled: true
+    name: paytoggle
     aliases: []
   eco:
     enabled: true

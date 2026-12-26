@@ -120,14 +120,15 @@ public class PayCommand implements TabExecutor {
             return true;
         }
 
-        BigDecimal confirmAbove = service.getPayConfirmAbove();
+        boolean bypassPayToggle = payer.hasPermission("openeco.command.pay.bypass-toggle");
+        BigDecimal confirmAbove = service.getPayConfirmAbove(currencyId);
         BigDecimal confirmAmount = confirmAbove != null
                 ? amount.setScale(service.getFractionalDigits(currencyId), java.math.RoundingMode.HALF_UP)
                 : amount;
         if (confirmAbove != null && confirmAmount.compareTo(confirmAbove) >= 0
                 && !consumeConfirmation(payer.getUniqueId(), target.getId(), currencyId, confirmAmount)) {
             TransferPreviewResult preview = service.previewTransfer(
-                    payer.getUniqueId(), target.getId(), currencyId, amount);
+                    payer.getUniqueId(), target.getId(), currencyId, amount, bypassPayToggle);
             if (!preview.isAllowed()) {
                 sendPreviewFailure(payer, target, currencyId, preview);
                 return true;
@@ -161,12 +162,13 @@ public class PayCommand implements TabExecutor {
         }
 
         String finalCurrencyId = currencyId;
-        runMutation(payer, () -> executePay(payer, target, finalCurrencyId, amount));
+        runMutation(payer, () -> executePay(payer, target, finalCurrencyId, amount, bypassPayToggle));
         return true;
     }
 
-    private void executePay(Player payer, AccountRecord target, String currencyId, BigDecimal amount) {
-        PayResult result = service.pay(payer.getUniqueId(), target.getId(), currencyId, amount);
+    private void executePay(Player payer, AccountRecord target, String currencyId, BigDecimal amount,
+                            boolean bypassPayToggle) {
+        PayResult result = service.pay(payer.getUniqueId(), target.getId(), currencyId, amount, bypassPayToggle);
         switch (result.getStatus()) {
             case UNKNOWN_CURRENCY    -> messages.send(payer, "unknown-currency");
             case INVALID_AMOUNT      -> messages.send(payer, "invalid-amount", Placeholder.unparsed("reason", ""));
@@ -180,6 +182,8 @@ public class PayCommand implements TabExecutor {
             case ACCOUNT_NOT_FOUND  -> messages.send(payer, "account-not-found",
                     Placeholder.unparsed("player", target.getLastKnownName()));
             case FROZEN             -> messages.send(payer, "account-frozen");
+            case RECEIVER_BLOCKED   -> messages.send(payer, "pay-receiver-blocked",
+                    Placeholder.unparsed("player", target.getLastKnownName()));
             case COOLDOWN -> {
                 long secs = (result.getCooldownRemainingMs() + 999) / 1000;
                 messages.send(payer, "pay-cooldown",
@@ -249,6 +253,8 @@ public class PayCommand implements TabExecutor {
             case ACCOUNT_NOT_FOUND -> messages.send(payer, "account-not-found",
                     Placeholder.unparsed("player", target.getLastKnownName()));
             case FROZEN -> messages.send(payer, "account-frozen");
+            case RECEIVER_BLOCKED -> messages.send(payer, "pay-receiver-blocked",
+                    Placeholder.unparsed("player", target.getLastKnownName()));
             case BALANCE_LIMIT -> messages.send(payer, "pay-balance-limit",
                     Placeholder.unparsed("player", target.getLastKnownName()));
             case COOLDOWN -> {

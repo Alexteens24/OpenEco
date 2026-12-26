@@ -174,6 +174,7 @@ class EcoCommandTest {
                 java.util.Map.of("openeco", new java.math.BigDecimal("1500.00"), "gems", java.math.BigDecimal.TEN),
                 1L, 1L);
         alice.setFrozen(true);
+        alice.setPayBlocked(true);
         when(service.findByName("Alice")).thenReturn(java.util.Optional.of(alice));
         when(service.loadLastSeen(aliceId)).thenReturn(0L);
         when(service.countAllTransactions(aliceId)).thenReturn(7);
@@ -190,6 +191,7 @@ class EcoCommandTest {
         assertTrue(output.contains("1500.00 Dollars (1.5k Dollars)"), output);
         assertTrue(output.contains("Treasury (Server-Treasury): 200.00 Dollars"), output);
         assertTrue(output.contains("Frozen: Yes"), output);
+        assertTrue(output.contains("Accepting /pay: No"), output);
         assertTrue(output.contains("Last seen: Never"), output);
         assertTrue(output.contains("Transactions: 7"), output);
         assertTrue(output.contains("gems: 10 Gems"), output);

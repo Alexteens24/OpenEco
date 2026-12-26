@@ -69,6 +69,7 @@ public class JdbcAccountRepository implements AccountRepository {
                    a.updated_at AS account_updated_at,
                    a.frozen AS account_frozen,
                    a.is_system AS account_system,
+                   a.pay_blocked AS account_pay_blocked,
                    a.version AS account_version,
                    b.currency_id AS balance_currency_id,
                    b.balance AS balance_value,
@@ -183,6 +184,7 @@ public class JdbcAccountRepository implements AccountRepository {
                 ensureColumn(conn, stmt, "transactions", "currency_id", "VARCHAR(32)");
                 ensureColumn(conn, stmt, "accounts", "frozen", "BOOLEAN NOT NULL DEFAULT FALSE");
                 ensureColumn(conn, stmt, "accounts", "is_system", "BOOLEAN NOT NULL DEFAULT FALSE");
+                ensureColumn(conn, stmt, "accounts", "pay_blocked", "BOOLEAN NOT NULL DEFAULT FALSE");
                 ensureColumn(conn, stmt, "accounts", "last_seen", "BIGINT");
                 ensureColumn(conn, stmt, "accounts", "normalized_name", "VARCHAR(16)");
                 ensureColumn(conn, stmt, "accounts", "version", "BIGINT NOT NULL DEFAULT 0");
@@ -446,6 +448,7 @@ public class JdbcAccountRepository implements AccountRepository {
                                 rs.getLong("account_updated_at"),
                                 rs.getBoolean("account_frozen"),
                                 rs.getBoolean("account_system"),
+                                rs.getBoolean("account_pay_blocked"),
                                 rs.getLong("account_version"));
                     }
 
@@ -487,6 +490,7 @@ public class JdbcAccountRepository implements AccountRepository {
                 id, account.name(), defaultCurrencyId, balances, account.createdAt(), account.updatedAt(),
                 account.systemAccount());
         record.setFrozen(account.frozen());
+        record.setPayBlocked(account.payBlocked());
         record.markPersisted(account.version());
         record.clearDirty();
         return record;
@@ -511,7 +515,8 @@ public class JdbcAccountRepository implements AccountRepository {
     private Optional<AccountRecord> loadPointAccount(String predicate, String value) throws SQLException {
         String sql = "SELECT a.id AS account_id,a.name AS account_name,"
                 + "a.created_at AS account_created_at,a.updated_at AS account_updated_at,"
-                + "a.frozen AS account_frozen,a.is_system AS account_system,a.version AS account_version,"
+                + "a.frozen AS account_frozen,a.is_system AS account_system,"
+                + "a.pay_blocked AS account_pay_blocked,a.version AS account_version,"
                 + "b.currency_id AS balance_currency_id,"
                 + "b.balance AS balance_value,b.updated_at AS balance_updated_at "
                 + "FROM accounts a LEFT JOIN account_balances b ON b.account_id=a.id "
@@ -528,6 +533,7 @@ public class JdbcAccountRepository implements AccountRepository {
                         rs.getLong("account_updated_at"),
                         rs.getBoolean("account_frozen"),
                         rs.getBoolean("account_system"),
+                        rs.getBoolean("account_pay_blocked"),
                         rs.getLong("account_version"));
                 Map<String, PersistedBalanceRow> balances = new LinkedHashMap<>();
                 do {
@@ -648,11 +654,11 @@ public class JdbcAccountRepository implements AccountRepository {
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try (PreparedStatement accountPs = conn.prepareStatement(
-                    "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system,version) VALUES(?,?,?,?,?,?,?,?,?)");
+                    "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system,pay_blocked,version) VALUES(?,?,?,?,?,?,?,?,?,?)");
                  PreparedStatement balancePs = conn.prepareStatement(
                     "INSERT INTO account_balances(account_id,currency_id,normalized_currency_id,balance,updated_at) VALUES(?,?,?,?,?)")) {
                 bindAccount(accountPs, record);
-                accountPs.setLong(9, record.getVersion());
+                accountPs.setLong(10, record.getVersion());
                 accountPs.executeUpdate();
                 for (Map.Entry<String, BigDecimal> entry : record.getBalancesSnapshot().entrySet()) {
                     balancePs.setString(1, record.getId().toString());
@@ -886,13 +892,13 @@ public class JdbcAccountRepository implements AccountRepository {
             Map<UUID, Long> committedVersions = new LinkedHashMap<>();
             Set<UUID> conflictedIds = new LinkedHashSet<>();
             try (PreparedStatement updatePs = conn.prepareStatement(
-                    "UPDATE accounts SET name=?,normalized_name=?,balance=?,updated_at=?,frozen=?,is_system=?,version=version+1 "
+                    "UPDATE accounts SET name=?,normalized_name=?,balance=?,updated_at=?,frozen=?,is_system=?,pay_blocked=?,version=version+1 "
                             + "WHERE id=? AND version=?");
                  PreparedStatement checkExistsPs = conn.prepareStatement(
                          "SELECT version FROM accounts WHERE id=?");
                  PreparedStatement insertPs = conn.prepareStatement(
-                         "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system,version) "
-                                 + "VALUES(?,?,?,?,?,?,?,?,?)");
+                         "INSERT INTO accounts(id,name,normalized_name,balance,created_at,updated_at,frozen,is_system,pay_blocked,version) "
+                                 + "VALUES(?,?,?,?,?,?,?,?,?,?)");
                  PreparedStatement deleteBalancesPs = conn.prepareStatement(
                          "DELETE FROM account_balances WHERE account_id=?");
                  PreparedStatement insertBalancePs = conn.prepareStatement(
@@ -905,8 +911,9 @@ public class JdbcAccountRepository implements AccountRepository {
                     updatePs.setLong(4, r.getUpdatedAt());
                     updatePs.setBoolean(5, r.isFrozen());
                     updatePs.setBoolean(6, r.isSystemAccount());
-                    updatePs.setString(7, r.getId().toString());
-                    updatePs.setLong(8, r.getVersion());
+                    updatePs.setBoolean(7, r.isPayBlocked());
+                    updatePs.setString(8, r.getId().toString());
+                    updatePs.setLong(9, r.getVersion());
                     int updated = updatePs.executeUpdate();
                     long nextVersion;
                     if (updated > 0) {
@@ -922,7 +929,7 @@ public class JdbcAccountRepository implements AccountRepository {
                             continue;
                         }
                         bindAccount(insertPs, r);
-                        insertPs.setLong(9, r.getVersion());
+                        insertPs.setLong(10, r.getVersion());
                         insertPs.executeUpdate();
                         nextVersion = r.getVersion();
                     }
@@ -1107,6 +1114,11 @@ public class JdbcAccountRepository implements AccountRepository {
                         BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
                         from.version(), to.version(), false, null, null, 0L, 0L);
             }
+            if (to.payBlocked() && !request.bypassPayToggle()) {
+                return new PayOutcome(Status.RECEIVER_BLOCKED,
+                        BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                        from.version(), to.version(), false, null, null, 0L, 0L);
+            }
             LockedBalance fromBalance = loadBalanceForUpdate(conn, request.fromId(), normalizedCurrency);
             LockedBalance toBalance = loadBalanceForUpdate(conn, request.toId(), normalizedCurrency);
             BigDecimal fromBefore = fromBalance.balance();
@@ -1171,6 +1183,30 @@ public class JdbcAccountRepository implements AccountRepository {
             try (PreparedStatement ps = conn.prepareStatement(
                     "UPDATE accounts SET frozen=?, updated_at=?, version=? WHERE id=?")) {
                 ps.setBoolean(1, frozen);
+                ps.setLong(2, timestampMs);
+                ps.setLong(3, nextVersion);
+                ps.setString(4, accountId.toString());
+                ps.executeUpdate();
+            }
+            return new AccountStateOutcome(Status.SUCCESS, nextVersion, timestampMs);
+        });
+    }
+
+    @Override
+    public AccountStateOutcome executeSetPayBlocked(UUID accountId, boolean payBlocked, long timestampMs) throws SQLException {
+        return withTransactionRetry(conn -> {
+            Map<UUID, LockedAccount> locked = lockAccounts(conn, List.of(accountId));
+            LockedAccount account = locked.get(accountId);
+            if (account == null) {
+                return new AccountStateOutcome(Status.ACCOUNT_NOT_FOUND, 0L, 0L);
+            }
+            if (account.systemAccount()) {
+                return new AccountStateOutcome(Status.PROTECTED, account.version(), account.updatedAt());
+            }
+            long nextVersion = account.version() + 1L;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE accounts SET pay_blocked=?, updated_at=?, version=? WHERE id=?")) {
+                ps.setBoolean(1, payBlocked);
                 ps.setLong(2, timestampMs);
                 ps.setLong(3, nextVersion);
                 ps.setString(4, accountId.toString());
@@ -1309,7 +1345,7 @@ public class JdbcAccountRepository implements AccountRepository {
             return Map.of();
         }
         String placeholders = String.join(",", Collections.nCopies(sortedIds.size(), "?"));
-        String sql = "SELECT id,name,updated_at,frozen,is_system,version FROM accounts WHERE id IN ("
+        String sql = "SELECT id,name,updated_at,frozen,is_system,pay_blocked,version FROM accounts WHERE id IN ("
                 + placeholders + ") ORDER BY id"
                 + (dialect.supportsSelectForUpdate() ? " FOR UPDATE" : "");
         Map<UUID, LockedAccount> result = new HashMap<>();
@@ -1326,6 +1362,7 @@ public class JdbcAccountRepository implements AccountRepository {
                             rs.getLong("updated_at"),
                             rs.getBoolean("frozen"),
                             rs.getBoolean("is_system"),
+                            rs.getBoolean("pay_blocked"),
                             rs.getLong("version")));
                 }
             }
@@ -1576,7 +1613,8 @@ public class JdbcAccountRepository implements AccountRepository {
     }
 
     private record LockedAccount(
-            UUID id, String name, long updatedAt, boolean frozen, boolean systemAccount, long version) {}
+            UUID id, String name, long updatedAt, boolean frozen, boolean systemAccount,
+            boolean payBlocked, long version) {}
 
     private record LockedBalance(@Nullable String storedCurrencyId, BigDecimal balance) {}
 
@@ -1594,6 +1632,7 @@ public class JdbcAccountRepository implements AccountRepository {
         ps.setLong(6, record.getUpdatedAt());
         ps.setBoolean(7, record.isFrozen());
         ps.setBoolean(8, record.isSystemAccount());
+        ps.setBoolean(9, record.isPayBlocked());
     }
 
     private static String normalizeAccountName(String name) {
@@ -2140,7 +2179,8 @@ public class JdbcAccountRepository implements AccountRepository {
     }
 
     private record PersistedAccountRow(
-            String name, long createdAt, long updatedAt, boolean frozen, boolean systemAccount, long version) {}
+            String name, long createdAt, long updatedAt, boolean frozen, boolean systemAccount,
+            boolean payBlocked, long version) {}
 
     private record PersistedBalanceRow(String currencyId, BigDecimal balance, long updatedAt) {}
 

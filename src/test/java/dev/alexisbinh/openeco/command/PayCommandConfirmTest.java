@@ -93,11 +93,11 @@ class PayCommandConfirmTest {
         lenient().when(service.hasCurrency("openeco")).thenReturn(true);
         lenient().when(service.findByName("Steve"))
                 .thenReturn(Optional.of(new AccountRecord(targetId, "Steve", BigDecimal.ZERO, 1L, 1L)));
-        lenient().when(service.getPayConfirmAbove()).thenReturn(BigDecimal.ONE);
+        lenient().when(service.getPayConfirmAbove(anyString())).thenReturn(BigDecimal.ONE);
         lenient().when(service.getPayConfirmTimeoutMs()).thenReturn(30_000L);
         lenient().when(service.format(any(BigDecimal.class), anyString()))
                 .thenAnswer(invocation -> invocation.<BigDecimal>getArgument(0).toPlainString());
-        lenient().when(service.previewTransfer(eq(payerId), eq(targetId), anyString(), any(BigDecimal.class)))
+        lenient().when(service.previewTransfer(eq(payerId), eq(targetId), anyString(), any(BigDecimal.class), org.mockito.ArgumentMatchers.anyBoolean()))
                 .thenReturn(new TransferPreviewResult(TransferPreviewResult.Status.ALLOWED,
                         new BigDecimal("10"), new BigDecimal("9.50"), new BigDecimal("0.50"), 0L, null));
     }
@@ -175,8 +175,8 @@ class PayCommandConfirmTest {
         YamlConfiguration config = new YamlConfiguration();
         config.set("messages.invalid-amount", "<red>Invalid amount. <gray><reason>");
         Messages withInvalid = new Messages(config);
-        when(service.getPayConfirmAbove()).thenReturn(new BigDecimal("100"));
-        when(service.pay(payerId, targetId, "openeco", new BigDecimal("0.001")))
+        when(service.getPayConfirmAbove("openeco")).thenReturn(new BigDecimal("100"));
+        when(service.pay(payerId, targetId, "openeco", new BigDecimal("0.001"), true))
                 .thenReturn(dev.alexisbinh.openeco.model.PayResult.invalidAmount());
 
         UiRouter router = new UiRouter(Logger.getLogger("pay-confirm-test"),
@@ -194,13 +194,57 @@ class PayCommandConfirmTest {
     @Test
     void amountRoundingUpToConfirmThresholdStillRequiresConfirmation() {
         lenient().when(command.getName()).thenReturn("pay");
-        when(service.getPayConfirmAbove()).thenReturn(new BigDecimal("100.00"));
+        when(service.getPayConfirmAbove("openeco")).thenReturn(new BigDecimal("100.00"));
         when(service.getFractionalDigits("openeco")).thenReturn(2);
 
         pay(args("Steve", "99.999"), true);
 
         assertEquals(1, recorder.payConfirms.size());
-        verify(service, never()).pay(any(), any(), anyString(), any());
+        verify(service, never()).pay(any(), any(), anyString(), any(), org.mockito.ArgumentMatchers.anyBoolean());
+    }
+
+    @Test
+    void blockedReceiverIsRejectedAtPreviewAndPayWithoutBypassPermission() {
+        lenient().when(command.getName()).thenReturn("pay");
+        when(payer.hasPermission("openeco.command.pay.bypass-toggle")).thenReturn(false);
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("messages.pay-receiver-blocked", "<red><player> blocked payments");
+        Messages withBlocked = new Messages(config);
+        UiRouter router = new UiRouter(Logger.getLogger("pay-confirm-test"),
+                new UiSettings(true, true), recorder);
+
+        when(service.getPayConfirmAbove("openeco")).thenReturn(BigDecimal.ONE);
+        when(service.previewTransfer(payerId, targetId, "openeco", new BigDecimal("10"), false))
+                .thenReturn(new TransferPreviewResult(TransferPreviewResult.Status.RECEIVER_BLOCKED,
+                        new BigDecimal("10"), new BigDecimal("10"), BigDecimal.ZERO, 0L, null));
+        new PayCommand(plugin, service, withBlocked, router)
+                .onCommand(payer, command, "pay", args("Steve", "10"));
+        assertTrue(recorder.payConfirms.isEmpty());
+
+        when(service.getPayConfirmAbove("openeco")).thenReturn(new BigDecimal("100"));
+        when(service.pay(payerId, targetId, "openeco", new BigDecimal("5"), false))
+                .thenReturn(dev.alexisbinh.openeco.model.PayResult.receiverBlocked());
+        new PayCommand(plugin, service, withBlocked, router)
+                .onCommand(payer, command, "pay", args("Steve", "5"));
+
+        org.mockito.ArgumentCaptor<Component> sent = org.mockito.ArgumentCaptor.forClass(Component.class);
+        verify(payer, org.mockito.Mockito.times(2)).sendMessage(sent.capture());
+        var plain = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText();
+        assertEquals("Steve blocked payments", plain.serialize(sent.getAllValues().get(0)));
+        assertEquals("Steve blocked payments", plain.serialize(sent.getAllValues().get(1)));
+    }
+
+    @Test
+    void perCurrencyConfirmThresholdUsesRequestedCurrency() {
+        lenient().when(command.getName()).thenReturn("pay");
+        when(service.hasCurrency("gems")).thenReturn(true);
+        when(service.getPayConfirmAbove("gems")).thenReturn(new BigDecimal("5"));
+        when(service.getFractionalDigits("gems")).thenReturn(0);
+
+        pay(args("Steve", "5", "gems"), true);
+
+        assertEquals(1, recorder.payConfirms.size());
+        verify(service).getPayConfirmAbove("gems");
     }
 
     @Test

@@ -46,6 +46,7 @@ public final class CommandConfigurator {
             "balance", List.of("bal", "money"),
             "baltop", List.of("balancetop", "moneytop"),
             "pay", List.of(),
+            "paytoggle", List.of(),
             "eco", List.of("economy"),
             "history", List.of("txhistory", "ecohistory"),
             "openecomigrate", List.of());

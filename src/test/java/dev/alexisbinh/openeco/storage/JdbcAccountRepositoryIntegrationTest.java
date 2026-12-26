@@ -1113,6 +1113,49 @@ class JdbcAccountRepositoryIntegrationTest {
         }
     }
 
+    @Test
+    void payBlockedUpgradesLegacyAccountsAndRoundTripsAcrossLocalDialects() throws Exception {
+        for (DatabaseDialect dialect : List.of(DatabaseDialect.SQLITE, DatabaseDialect.H2)) {
+            String filename = "pay-blocked-" + dialect.name().toLowerCase(Locale.ROOT)
+                    + (dialect == DatabaseDialect.SQLITE ? ".db" : "");
+            UUID legacyId = UUID.randomUUID();
+            try (Connection connection = DriverManager.getConnection(dialect.getJdbcUrl(tempDir.toString(), filename))) {
+                seedLegacySchemaWithoutTransactionsPrimaryKey(connection, legacyId);
+            }
+
+            JdbcAccountRepository repo = new JdbcAccountRepository(dialect, tempDir.toString(), filename, "openeco");
+            try {
+                AccountRecord legacy = repo.loadAccount(legacyId).orElseThrow();
+                assertFalse(legacy.isPayBlocked(), dialect.name() + " legacy default must be false");
+
+                legacy.setPayBlocked(true);
+                repo.upsertBatch(List.of(legacy.snapshot()));
+                assertTrue(repo.loadAccount(legacyId).orElseThrow().isPayBlocked(), dialect.name() + " upsertBatch");
+
+                var outcome = repo.executeSetPayBlocked(legacyId, false, 999L);
+                assertTrue(outcome.isSuccess(), dialect.name() + " executeSetPayBlocked");
+                assertFalse(repo.loadAccount(legacyId).orElseThrow().isPayBlocked(), dialect.name() + " cleared");
+
+                UUID insertedId = UUID.randomUUID();
+                AccountRecord fresh = new AccountRecord(insertedId, "Blocked", new BigDecimal("5.00"), 1L, 1L);
+                fresh.setPayBlocked(true);
+                assertTrue(repo.insertAccount(fresh), dialect.name() + " insertAccount");
+                assertTrue(repo.loadAccount(insertedId).orElseThrow().isPayBlocked(), dialect.name() + " inserted flag");
+
+                List<AccountRecord> scanned = repo.loadAll();
+                assertTrue(scanned.stream().filter(r -> r.getId().equals(insertedId)).findFirst().orElseThrow().isPayBlocked());
+
+                AccountRecord optimistic = repo.loadAccount(insertedId).orElseThrow();
+                optimistic.setPayBlocked(false);
+                var batch = repo.upsertBatchOptimistic(List.of(optimistic));
+                assertTrue(batch.conflictedIds().isEmpty());
+                assertFalse(repo.loadAccount(insertedId).orElseThrow().isPayBlocked(), dialect.name() + " optimistic update");
+            } finally {
+                repo.close();
+            }
+        }
+    }
+
     private static void seedLegacySchemaWithoutTransactionsPrimaryKey(Connection connection, UUID accountId)
             throws SQLException {
         try (Statement stmt = connection.createStatement()) {
