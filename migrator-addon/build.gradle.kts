@@ -53,7 +53,7 @@ dependencies {
     testImplementation("io.papermc.paper:paper-api:26.3.build.278-stable")
     testImplementation("org.xerial:sqlite-jdbc:3.55.0.0")
     testImplementation("com.zaxxer:HikariCP:7.1.0")
-    testRuntimeOnly("com.h2database:h2:2.5.252")
+    testRuntimeOnly("com.h2database:h2:2.6.260")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
