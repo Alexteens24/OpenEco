@@ -73,13 +73,9 @@ updates:
     ignore:
       # Velocity API versions are bumped manually with proxy targets.
       - dependency-name: "com.velocitypowered:velocity-api"
-      # Keep paper-api updates on stable builds only.
-      - dependency-name: "io.papermc.paper:paper-api"
-        versions:
-          - "*-alpha*"
-          - "*-beta*"
-          - "*-rc*"
-          - "*-RC*"
+      # paper-api is excluded from groups above and pinned to a -stable build;
+      # Dependabot's Gradle updater skips alpha/beta/rc/SNAPSHOT pre-releases
+      # automatically (ignore.versions does not accept '*' globs for Gradle).
       # Soft dependencies: allow patch/minor, skip noisy major bumps.
       - dependency-name: "net.milkbowl.vault:VaultUnlockedAPI"
         update-types:

@@ -28,6 +28,14 @@ java {
 }
 
 repositories {
+    exclusiveContent {
+        forRepository {
+            maven("https://repo.papermc.io/repository/maven-public/")
+        }
+        filter {
+            includeGroup("com.velocitypowered")
+        }
+    }
     mavenCentral()
     maven("https://repo.papermc.io/repository/maven-public/")
 }

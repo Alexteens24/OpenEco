@@ -28,6 +28,14 @@ java {
 }
 
 repositories {
+    exclusiveContent {
+        forRepository {
+            maven("https://repo.papermc.io/repository/maven-public/")
+        }
+        filter {
+            includeGroupByRegex("""io\.papermc\..*""")
+        }
+    }
     mavenCentral()
     maven("https://repo.papermc.io/repository/maven-public/")
     maven("https://repo.codemc.io/repository/creatorfromhell/")
