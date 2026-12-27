@@ -238,6 +238,10 @@ Ignore offline payments older than this many days.
 
 <ConfigGroup name="pay-received">
 
+<ConfigProperty name="cross-server" value="false" type="boolean">
+Also notify the recipient when the `/pay` was made on a different backend. Requires `cross-server.enabled: true` and `cross-server.write-mode: db-authoritative`, and uses the online-account version poll, so the message arrives with the next poll (see `cross-server.refresh-interval-seconds`) and does nothing while that interval is `0`. When the payer and the recipient are on the same backend, the notification is still immediate and is not repeated.
+</ConfigProperty>
+
 <ConfigGroup name="sound">
 
 <ConfigProperty name="enabled" value="false" type="boolean">
@@ -480,6 +484,7 @@ notifications:
     max-lines: 5
     max-age-days: 30
   pay-received:
+    cross-server: false
     sound:
       enabled: false
       key: entity.experience_orb.pickup

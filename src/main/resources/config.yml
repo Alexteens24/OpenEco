@@ -135,6 +135,11 @@ notifications:
     # Ignore payments older than this many days.
     max-age-days: 30
   pay-received:
+    # Also notify the recipient when the /pay was made on another backend. Opt-in: requires
+    # cross-server.enabled and cross-server.write-mode: db-authoritative, and relies on
+    # cross-server.refresh-interval-seconds being greater than 0 (the notification arrives with the
+    # next poll). The payer's backend still notifies instantly when both players share a backend.
+    cross-server: false
     sound:
       # Play a sound to the recipient when they receive a /pay while online on this backend.
       enabled: false
@@ -421,4 +426,4 @@ messages:
   offline-payments-more: "<gray>... and <yellow><count> <gray>more. Use /history to see all of them."
 
 # Internal schema version used by OpenEco config migration. Do not remove unless resetting migrations.
-config-version: 6
+config-version: 7

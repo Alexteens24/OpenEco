@@ -19,6 +19,7 @@ package dev.alexisbinh.openeco.storage;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.alexisbinh.openeco.model.AccountRecord;
+import dev.alexisbinh.openeco.model.ReceivedPayment;
 import dev.alexisbinh.openeco.model.TransactionEntry;
 import dev.alexisbinh.openeco.model.TransactionType;
 import dev.alexisbinh.openeco.service.AmountBounds;
@@ -604,6 +605,52 @@ public class JdbcAccountRepository implements AccountRepository {
             }
         }
         return Map.copyOf(versions);
+    }
+
+    @Override
+    public long loadMaxTransactionId() throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT COALESCE(MAX(id), 0) FROM transactions");
+             ResultSet rs = ps.executeQuery()) {
+            return rs.next() ? rs.getLong(1) : 0L;
+        }
+    }
+
+    @Override
+    public List<ReceivedPayment> loadReceivedPaymentsAfter(Collection<UUID> targetIds, long afterId,
+                                                           long sinceTimestamp) throws SQLException {
+        if (targetIds.isEmpty()) return List.of();
+        List<UUID> ids = targetIds.stream().distinct().toList();
+        List<ReceivedPayment> result = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection()) {
+            for (int start = 0; start < ids.size(); start += 500) {
+                List<UUID> batch = ids.subList(start, Math.min(ids.size(), start + 500));
+                String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
+                String sql = "SELECT id,target_id,counterpart_id,amount,currency_id,ts FROM transactions"
+                        + " WHERE type=? AND id>? AND ts>=? AND target_id IN (" + placeholders + ") ORDER BY id";
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    int idx = 1;
+                    ps.setString(idx++, TransactionType.PAY_RECEIVED.name());
+                    ps.setLong(idx++, afterId);
+                    ps.setLong(idx++, sinceTimestamp);
+                    for (UUID id : batch) ps.setString(idx++, id.toString());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            String counterpart = rs.getString("counterpart_id");
+                            result.add(new ReceivedPayment(
+                                    rs.getLong("id"),
+                                    UUID.fromString(rs.getString("target_id")),
+                                    counterpart != null ? UUID.fromString(counterpart) : null,
+                                    rs.getBigDecimal("amount"),
+                                    rs.getString("currency_id"),
+                                    rs.getLong("ts")));
+                        }
+                    }
+                }
+            }
+        }
+        result.sort(java.util.Comparator.comparingLong(ReceivedPayment::id));
+        return result;
     }
 
     @Override

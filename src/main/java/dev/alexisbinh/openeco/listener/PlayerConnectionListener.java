@@ -181,6 +181,7 @@ public class PlayerConnectionListener implements Listener {
             if (!plugin.isEnabled()) {
                 return;
             }
+            service.startReceivedPaymentTracking(uuid);
             if (service.isOfflinePaymentNotificationsEnabled()) {
                 long lastSeen;
                 try {

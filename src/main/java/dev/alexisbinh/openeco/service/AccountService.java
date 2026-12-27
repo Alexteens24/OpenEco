@@ -37,6 +37,7 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -151,6 +152,8 @@ public class AccountService {
     private boolean crossServerModeInitialized;
     private final AtomicBoolean leaderboardRefreshRunning = new AtomicBoolean();
     private final AtomicBoolean onlineAccountRefreshRunning = new AtomicBoolean();
+    private final ReceivedPaymentTracker receivedPaymentTracker;
+    private volatile @Nullable ReceivedPaymentSink receivedPaymentSink;
     private final AtomicBoolean lazyLeaderboardDirty = new AtomicBoolean();
     private final AtomicLong accountIdentityVersion = new AtomicLong();
     private volatile boolean lazyAccountMode;
@@ -171,6 +174,7 @@ public class AccountService {
                    FileConfiguration config, EventDispatcher eventDispatcher) {
         this.repository = repository;
         this.log = log;
+        this.receivedPaymentTracker = new ReceivedPaymentTracker(repository, log);
         this.eventDispatcher = eventDispatcher;
         this.transactionHistoryService = new TransactionHistoryService(repository, threadNamePrefix, this.log);
         this.persistenceManager = new AccountPersistenceManager(
@@ -275,6 +279,15 @@ public class AccountService {
         if (requestedWriteMode == CrossServerWriteMode.DB_AUTHORITATIVE && !requestedCrossServerEnabled) {
             throw new IllegalArgumentException(
                     "cross-server.write-mode=db-authoritative requires cross-server.enabled=true");
+        }
+        if (updated.crossServerPayReceivedNotifications()
+                && !(requestedCrossServerEnabled && requestedWriteMode == CrossServerWriteMode.DB_AUTHORITATIVE)) {
+            throw new IllegalArgumentException("notifications.pay-received.cross-server requires "
+                    + "cross-server.enabled=true and cross-server.write-mode=db-authoritative");
+        }
+        if (updated.crossServerPayReceivedNotifications() && requestedRefreshIntervalSeconds == 0) {
+            log.warning("notifications.pay-received.cross-server has no effect while "
+                    + "cross-server.refresh-interval-seconds is 0");
         }
         if (crossServerModeInitialized && requestedCrossServerEnabled != crossServerEnabled) {
             throw new IllegalArgumentException("cross-server.enabled requires a server restart");
@@ -1197,6 +1210,7 @@ public class AccountService {
             if (isTreasuryTaxRoutingEnabled() && !candidates.contains(TREASURY_ACCOUNT_ID)) {
                 candidates.add(TREASURY_ACCOUNT_ID);
             }
+            long pollStartMs = System.currentTimeMillis();
             Map<UUID, Long> dbVersions;
             try {
                 dbVersions = repository.loadVersions(candidates);
@@ -1221,6 +1235,7 @@ public class AccountService {
                 }
             }
             if (staleIds.isEmpty()) {
+                notifyRemotePayments(candidates, staleIds, pollStartMs);
                 return 0;
             }
 
@@ -1240,6 +1255,7 @@ public class AccountService {
             if (updated > 0) {
                 markAllLeaderboardsDirty();
             }
+            notifyRemotePayments(candidates, staleIds, pollStartMs);
             return updated;
         } finally {
             onlineAccountRefreshRunning.set(false);
@@ -1352,6 +1368,40 @@ public class AccountService {
 
     public void markAccountOffline(UUID id) {
         accountRegistry.markOffline(id);
+        receivedPaymentTracker.stop(id);
+    }
+
+    /** Sets where payments written by other backends are announced; {@code null} disables it. */
+    public void setReceivedPaymentSink(@Nullable ReceivedPaymentSink sink) {
+        this.receivedPaymentSink = sink;
+    }
+
+    /**
+     * True when recipients are told about {@code /pay} payments that another backend wrote. Requires
+     * {@code db-authoritative} mode, because it relies on the online-account version poll.
+     */
+    public boolean isCrossServerPayNotificationEnabled() {
+        return config.crossServerPayReceivedNotifications() && isDbAuthoritativeCrossServerEnabled();
+    }
+
+    /** Starts the notification cursor for a player who just joined; call off the main thread. */
+    public void startReceivedPaymentTracking(UUID id) {
+        if (!isCrossServerPayNotificationEnabled()) {
+            return;
+        }
+        try {
+            receivedPaymentTracker.start(id, System.currentTimeMillis());
+        } catch (SQLException e) {
+            log.warning("Failed to start cross-server payment notifications for " + id + ": " + e.getMessage());
+        }
+    }
+
+    private void notifyRemotePayments(Collection<UUID> polled, Collection<UUID> stale, long pollStartMs) {
+        ReceivedPaymentSink sink = receivedPaymentSink;
+        if (sink == null || !isCrossServerPayNotificationEnabled()) {
+            return;
+        }
+        receivedPaymentTracker.onPoll(polled, stale, accountRegistry.getOnlineAccountIds(), pollStartMs, sink);
     }
 
     public boolean evictAccountIfClean(UUID id) {
