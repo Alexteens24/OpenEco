@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -266,5 +267,74 @@ class EconomyConfigSnapshotTest {
         config.set("currencies.definitions.gems.name-plural", "Gems");
         config.set("currencies.definitions.gems.decimal-digits", 0);
         return config;
+    }
+
+    @Test
+    void payReceivedSoundIsDisabledByDefault() {
+        EconomyConfigSnapshot snapshot = EconomyConfigSnapshot.from(new YamlConfiguration());
+
+        assertFalse(snapshot.payReceivedSound().enabled());
+        assertEquals("minecraft:entity.experience_orb.pickup", snapshot.payReceivedSound().key().asString());
+        assertEquals(1.0F, snapshot.payReceivedSound().volume());
+        assertEquals(1.2F, snapshot.payReceivedSound().pitch());
+    }
+
+    @Test
+    void payReceivedSoundReadsConfiguredValues() {
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("notifications.pay-received.sound.enabled", true);
+        config.set("notifications.pay-received.sound.key", "Minecraft:Block.Note_Block.Bell");
+        config.set("notifications.pay-received.sound.volume", 0.5);
+        config.set("notifications.pay-received.sound.pitch", 2.0);
+
+        NotificationSound sound = EconomyConfigSnapshot.from(config).payReceivedSound();
+
+        assertTrue(sound.enabled());
+        assertEquals("minecraft:block.note_block.bell", sound.key().asString());
+        assertEquals(0.5F, sound.volume());
+        assertEquals(2.0F, sound.pitch());
+    }
+
+    @Test
+    void payReceivedSoundRejectsInvalidValues() {
+        for (String[] bad : new String[][] {
+                {"key", "not a valid key!"},
+                {"volume", "-1"},
+                {"pitch", "0.1"},
+                {"pitch", "2.5"}}) {
+            YamlConfiguration config = new YamlConfiguration();
+            config.set("notifications.pay-received.sound." + bad[0],
+                    bad[0].equals("key") ? bad[1] : Double.valueOf(bad[1]));
+            assertThrows(IllegalArgumentException.class, () -> EconomyConfigSnapshot.from(config), bad[0]);
+        }
+    }
+
+    @Test
+    void paySentSoundIsDisabledByDefaultAndReadsConfiguredValues() {
+        assertFalse(EconomyConfigSnapshot.from(new YamlConfiguration()).paySentSound().enabled());
+
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("notifications.pay-sent.sound.enabled", true);
+        config.set("notifications.pay-sent.sound.key", "minecraft:entity.player.levelup");
+        config.set("notifications.pay-sent.sound.volume", 0.25);
+        config.set("notifications.pay-sent.sound.pitch", 0.5);
+
+        NotificationSound sound = EconomyConfigSnapshot.from(config).paySentSound();
+
+        assertTrue(sound.enabled());
+        assertEquals("minecraft:entity.player.levelup", sound.key().asString());
+        assertEquals(0.25F, sound.volume());
+        assertEquals(0.5F, sound.pitch());
+    }
+
+    @Test
+    void paySentSoundRejectsInvalidValuesAndNamesTheSetting() {
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("notifications.pay-sent.sound.pitch", 3.0);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> EconomyConfigSnapshot.from(config));
+
+        assertTrue(error.getMessage().contains("notifications.pay-sent.sound"));
     }
 }

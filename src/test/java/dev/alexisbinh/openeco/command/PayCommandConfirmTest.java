@@ -19,7 +19,12 @@ package dev.alexisbinh.openeco.command;
 import dev.alexisbinh.openeco.Messages;
 import dev.alexisbinh.openeco.api.TransferPreviewResult;
 import dev.alexisbinh.openeco.model.AccountRecord;
+import dev.alexisbinh.openeco.model.PayResult;
 import dev.alexisbinh.openeco.service.AccountService;
+import dev.alexisbinh.openeco.service.NotificationSound;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.sound.Sound;
+import org.bukkit.Server;
 import dev.alexisbinh.openeco.ui.PayConfirmPanel;
 import dev.alexisbinh.openeco.ui.RecordingDialogPresenter;
 import dev.alexisbinh.openeco.ui.UiRouter;
@@ -263,6 +268,72 @@ class PayCommandConfirmTest {
     void amountArgumentRejectsMinValueScaleCleanly() {
         AmountArgument.AmountParse parsed = AmountArgument.parse("1E+2147483648", false);
         assertEquals("invalid-amount", parsed.messageKey());
+    }
+
+    @Test
+    void enabledPayReceivedSoundIsPlayedToOnlineRecipient() {
+        Player recipient = onlineRecipientAfterSuccessfulPay();
+        when(service.getPayReceivedSound()).thenReturn(new NotificationSound(
+                true, Key.key("entity.experience_orb.pickup"), 0.8F, 1.5F));
+
+        pay(args("Steve", "5"), true);
+
+        org.mockito.ArgumentCaptor<Sound> played = org.mockito.ArgumentCaptor.forClass(Sound.class);
+        verify(recipient).playSound(played.capture());
+        assertEquals(Key.key("entity.experience_orb.pickup"), played.getValue().name());
+        assertEquals(0.8F, played.getValue().volume());
+        assertEquals(1.5F, played.getValue().pitch());
+    }
+
+    @Test
+    void disabledPayReceivedSoundIsNotPlayed() {
+        Player recipient = onlineRecipientAfterSuccessfulPay();
+        when(service.getPayReceivedSound()).thenReturn(NotificationSound.PAY_RECEIVED_DEFAULT);
+
+        pay(args("Steve", "5"), true);
+
+        verify(recipient).sendMessage(any(Component.class));
+        verify(recipient, never()).playSound(any(Sound.class));
+    }
+
+    @Test
+    void enabledPaySentSoundIsPlayedToPayerOnSuccess() {
+        onlineRecipientAfterSuccessfulPay();
+        when(service.getPaySentSound()).thenReturn(new NotificationSound(
+                true, Key.key("block.note_block.chime"), 0.7F, 1.0F));
+
+        pay(args("Steve", "5"), true);
+
+        org.mockito.ArgumentCaptor<Sound> played = org.mockito.ArgumentCaptor.forClass(Sound.class);
+        verify(payer).playSound(played.capture());
+        assertEquals(Key.key("block.note_block.chime"), played.getValue().name());
+        assertEquals(0.7F, played.getValue().volume());
+    }
+
+    @Test
+    void paySentSoundIsNotPlayedWhenPaymentFails() {
+        lenient().when(command.getName()).thenReturn("pay");
+        when(service.getPayConfirmAbove("openeco")).thenReturn(null);
+        when(service.payNamedRecipient(payerId, target, "openeco", new BigDecimal("5"), true))
+                .thenReturn(PayResult.insufficientFunds());
+        lenient().when(service.getPaySentSound()).thenReturn(new NotificationSound(
+                true, Key.key("block.note_block.chime"), 1.0F, 1.0F));
+
+        pay(args("Steve", "5"), true);
+
+        verify(payer, never()).playSound(any(Sound.class));
+    }
+
+    private Player onlineRecipientAfterSuccessfulPay() {
+        lenient().when(command.getName()).thenReturn("pay");
+        Player recipient = org.mockito.Mockito.mock(Player.class);
+        Server server = org.mockito.Mockito.mock(Server.class);
+        when(payer.getServer()).thenReturn(server);
+        when(server.getPlayer(targetId)).thenReturn(recipient);
+        when(service.getPayConfirmAbove("openeco")).thenReturn(null);
+        when(service.payNamedRecipient(payerId, target, "openeco", new BigDecimal("5"), true))
+                .thenReturn(PayResult.success(new BigDecimal("5"), new BigDecimal("5"), BigDecimal.ZERO));
+        return recipient;
     }
 
     private void pay(String[] args, boolean dialogsEnabled) {

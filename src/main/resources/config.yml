@@ -134,6 +134,25 @@ notifications:
     max-lines: 5
     # Ignore payments older than this many days.
     max-age-days: 30
+  pay-received:
+    sound:
+      # Play a sound to the recipient when they receive a /pay while online on this backend.
+      enabled: false
+      # Namespaced sound key, for example entity.experience_orb.pickup or minecraft:block.note_block.bell
+      key: entity.experience_orb.pickup
+      # 0 or greater
+      volume: 1.0
+      # Between 0.5 and 2.0
+      pitch: 1.2
+  pay-sent:
+    sound:
+      # Play a sound to the payer when their /pay succeeds.
+      enabled: false
+      key: block.note_block.chime
+      # 0 or greater
+      volume: 1.0
+      # Between 0.5 and 2.0
+      pitch: 1.0
 
 baltop:
   # Must be greater than 0
@@ -402,4 +421,4 @@ messages:
   offline-payments-more: "<gray>... and <yellow><count> <gray>more. Use /history to see all of them."
 
 # Internal schema version used by OpenEco config migration. Do not remove unless resetting migrations.
-config-version: 4
+config-version: 6

@@ -236,6 +236,54 @@ Ignore offline payments older than this many days.
 
 </ConfigGroup>
 
+<ConfigGroup name="pay-received">
+
+<ConfigGroup name="sound">
+
+<ConfigProperty name="enabled" value="false" type="boolean">
+Play a sound to the recipient when they receive a `/pay` while online on the same backend as the payer.
+</ConfigProperty>
+
+<ConfigProperty name="key" value="entity.experience_orb.pickup" type="string">
+Namespaced sound key, for example `entity.experience_orb.pickup` or `minecraft:block.note_block.bell`. An invalid key is rejected when the configuration is loaded.
+</ConfigProperty>
+
+<ConfigProperty name="volume" value="1.0" type="number">
+Playback volume, `0` or greater.
+</ConfigProperty>
+
+<ConfigProperty name="pitch" value="1.2" type="number">
+Playback pitch, between `0.5` and `2.0`.
+</ConfigProperty>
+
+</ConfigGroup>
+
+</ConfigGroup>
+
+<ConfigGroup name="pay-sent">
+
+<ConfigGroup name="sound">
+
+<ConfigProperty name="enabled" value="false" type="boolean">
+Play a sound to the payer when their `/pay` succeeds.
+</ConfigProperty>
+
+<ConfigProperty name="key" value="block.note_block.chime" type="string">
+Namespaced sound key. An invalid key is rejected when the configuration is loaded.
+</ConfigProperty>
+
+<ConfigProperty name="volume" value="1.0" type="number">
+Playback volume, `0` or greater.
+</ConfigProperty>
+
+<ConfigProperty name="pitch" value="1.0" type="number">
+Playback pitch, between `0.5` and `2.0`.
+</ConfigProperty>
+
+</ConfigGroup>
+
+</ConfigGroup>
+
 </ConfigGroup>
 
 <ConfigGroup name="baltop">
@@ -431,6 +479,18 @@ notifications:
     enabled: true
     max-lines: 5
     max-age-days: 30
+  pay-received:
+    sound:
+      enabled: false
+      key: entity.experience_orb.pickup
+      volume: 1.0
+      pitch: 1.2
+  pay-sent:
+    sound:
+      enabled: false
+      key: block.note_block.chime
+      volume: 1.0
+      pitch: 1.0
 
 baltop:
   page-size: 10

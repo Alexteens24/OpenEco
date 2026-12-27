@@ -21,6 +21,7 @@ import dev.alexisbinh.openeco.api.TransferPreviewResult;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.PayResult;
 import dev.alexisbinh.openeco.service.AccountService;
+import dev.alexisbinh.openeco.service.NotificationSound;
 import dev.alexisbinh.openeco.ui.NavButton;
 import dev.alexisbinh.openeco.ui.PayConfirmPanel;
 import dev.alexisbinh.openeco.ui.UiRouter;
@@ -175,10 +176,27 @@ public class PayCommand implements TabExecutor {
         if (result.isSuccess()) {
             Player onlineTarget = payer.getServer().getPlayer(target.getId());
             if (onlineTarget != null) {
-                dispatchPlayerReply(onlineTarget, () -> messages.send(onlineTarget, "pay-received",
-                        Placeholder.unparsed("amount", service.format(result.getReceived(), currencyId)),
-                        Placeholder.unparsed("player", payer.getName())));
+                dispatchPlayerReply(onlineTarget, () -> {
+                    messages.send(onlineTarget, "pay-received",
+                            Placeholder.unparsed("amount", service.format(result.getReceived(), currencyId)),
+                            Placeholder.unparsed("player", payer.getName()));
+                    playPayReceivedSound(onlineTarget);
+                });
             }
+        }
+    }
+
+    private void playPayReceivedSound(Player recipient) {
+        playSound(recipient, service.getPayReceivedSound());
+    }
+
+    private void playPaySentSound(Player payer) {
+        playSound(payer, service.getPaySentSound());
+    }
+
+    private static void playSound(Player player, @Nullable NotificationSound sound) {
+        if (sound != null && sound.enabled()) {
+            player.playSound(sound.toSound());
         }
     }
 
@@ -211,6 +229,7 @@ public class PayCommand implements TabExecutor {
                     messages.send(payer, "pay-tax",
                             Placeholder.unparsed("tax", service.format(result.getTax(), currencyId)));
                 }
+                playPaySentSound(payer);
             }
         }
     }
