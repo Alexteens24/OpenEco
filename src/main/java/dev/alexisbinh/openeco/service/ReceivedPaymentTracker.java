@@ -72,11 +72,14 @@ final class ReceivedPaymentTracker {
         private static final long UNINITIALIZED = -1L;
 
         private long id;
+        /** Where this session started; fixed, unlike {@link #id}, which advances as payments are announced. */
+        private long startId;
         /** Ids announced by {@code /pay} on this backend that the cursor has not passed yet. */
         private final TreeSet<Long> announcedLocally = new TreeSet<>();
 
         Cursor(long id) {
             this.id = id;
+            this.startId = id;
         }
 
         /** A cursor for a session whose starting point is still being read. */
@@ -98,7 +101,12 @@ final class ReceivedPaymentTracker {
                 return;
             }
             id = startId;
+            this.startId = startId;
             announcedLocally.headSet(id, true).clear();
+        }
+
+        synchronized long startId() {
+            return startId;
         }
 
         synchronized int localClaims() {
@@ -183,7 +191,7 @@ final class ReceivedPaymentTracker {
         if (!session.ready()) {
             session.initialize(repository.loadMaxTransactionId());
         }
-        return cursors.get(accountId) == session ? session.id() : -1L;
+        return cursors.get(accountId) == session ? session.startId() : -1L;
     }
 
     /** Starts tracking every listed player that is not tracked yet, with a single query. */

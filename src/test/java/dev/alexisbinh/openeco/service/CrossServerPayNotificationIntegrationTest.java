@@ -373,6 +373,19 @@ class CrossServerPayNotificationIntegrationTest {
         }
     }
 
+    @Test
+    void aPollBeforeTheJoinTaskCompletesDoesNotMoveTheSummaryBoundary() throws Exception {
+        serverB.prepareReceivedPaymentTracking(receiver);
+        assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("4.00")).isSuccess());
+        AccountService.PaymentTrackingSession session = serverB.beginReceivedPaymentTracking(receiver);
+        serverB.refreshOnlineAccountsFromStorage(); // the live notice goes out first
+        long boundary = serverB.completeReceivedPaymentTracking(session);
+
+        assertEquals(List.of(receiver + ":4.00:PayerA"), notifications);
+        assertEquals(0, serverB.countReceivedPayments(receiver, 0L, boundary),
+                "the payment already announced live must not also be an offline entry");
+    }
+
     private static YamlConfiguration config(boolean crossServerNotifications) {
         YamlConfiguration config = new YamlConfiguration();
         config.set("currencies.default", "openeco");

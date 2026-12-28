@@ -236,4 +236,17 @@ class ReceivedPaymentTrackerTest {
         assertEquals(List.of(100L + total + 1), announced,
                 "only the remote payment is announced; every local one was claimed by /pay");
     }
+
+    @Test
+    void completionReturnsTheLoginBoundaryEvenIfAPollAlreadyAdvancedTheCursor() throws Exception {
+        tracker.prepare(recipient);
+        ReceivedPaymentTracker.Cursor session = tracker.begin(recipient);
+        when(repository.loadReceivedPaymentsAfter(anyCollection(), anyLong()))
+                .thenReturn(List.of(payment(150, 1L)));
+        tracker.onPoll(List.of(recipient), sink); // announces the payment before the join task completes
+
+        assertEquals(List.of(150L), announced);
+        assertEquals(100L, tracker.complete(recipient, session),
+                "the summary must stop at the boundary, not at the advanced cursor");
+    }
 }

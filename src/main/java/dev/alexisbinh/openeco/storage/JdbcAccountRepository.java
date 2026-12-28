@@ -2145,6 +2145,10 @@ public class JdbcAccountRepository implements AccountRepository {
     @Override
     public List<TransactionEntry> getReceivedPaymentsUpTo(UUID targetId, int limit, long sinceMs, long maxId)
             throws SQLException {
+        if (maxId == Long.MAX_VALUE) {
+            // No bound: SQLite databases from before 1.8 have no transactions.id, so do not name it.
+            return getTransactions(targetId, limit, 0, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
+        }
         String sql = buildFilteredSql(
                 "SELECT type,counterpart_id,target_id,amount,balance_before,balance_after,ts,source,note,currency_id "
                 + "FROM transactions", targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null)
@@ -2168,6 +2172,9 @@ public class JdbcAccountRepository implements AccountRepository {
 
     @Override
     public int countReceivedPaymentsUpTo(UUID targetId, long sinceMs, long maxId) throws SQLException {
+        if (maxId == Long.MAX_VALUE) {
+            return countTransactions(targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
+        }
         String sql = buildFilteredSql("SELECT COUNT(*) FROM transactions",
                 targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null) + " AND id<=?";
         try (Connection conn = dataSource.getConnection();
