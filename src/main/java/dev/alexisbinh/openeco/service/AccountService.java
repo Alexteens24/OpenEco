@@ -1057,6 +1057,12 @@ public class AccountService {
     public int getOfflinePaymentNotificationMaxAgeDays() {
         return config.offlinePaymentNotificationMaxAgeDays();
     }
+    public NotificationSound getPayReceivedSound() {
+        return config.payReceivedSound();
+    }
+    public NotificationSound getPaySentSound() {
+        return config.paySentSound();
+    }
     public BigDecimal getTotalSupply() {
         return getTotalSupply(config.currencyId());
     }

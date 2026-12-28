@@ -53,6 +53,8 @@ record EconomyConfigSnapshot(
         boolean offlinePaymentNotificationsEnabled,
         int offlinePaymentNotificationMaxLines,
         int offlinePaymentNotificationMaxAgeDays,
+        NotificationSound payReceivedSound,
+        NotificationSound paySentSound,
         NumberSuffixes numberSuffixes,
         Map<String, PayCurrencyRule> payCurrencyOverrides
 ) {
@@ -128,6 +130,10 @@ record EconomyConfigSnapshot(
                 config.getBoolean("notifications.offline-payments.enabled", true),
                 positiveInt(config, "notifications.offline-payments.max-lines", 5),
                 positiveInt(config, "notifications.offline-payments.max-age-days", 30),
+                NotificationSound.from(config, "notifications.pay-received.sound",
+                        NotificationSound.PAY_RECEIVED_DEFAULT),
+                NotificationSound.from(config, "notifications.pay-sent.sound",
+                        NotificationSound.PAY_SENT_DEFAULT),
                 NumberSuffixes.from(config),
                 payCurrencyOverrides);
     }
