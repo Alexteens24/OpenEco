@@ -1656,7 +1656,9 @@ public class JdbcAccountRepository implements AccountRepository {
         long persistedTimestamp = resolvePersistedTimestamp(conn, entry.getTargetId(), entry.getTimestamp());
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO transactions(type,counterpart_id,target_id,amount,balance_before,balance_after,ts,source,note,currency_id) "
-                        + "VALUES(?,?,?,?,?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
+                        + "VALUES(?,?,?,?,?,?,?,?,?,?)", new String[] {"id"})) {
+            // Ask for the id column by name: PostgreSQL otherwise returns every column in table order,
+            // and on tables that got "id" through an ALTER it is not the first one.
             ps.setString(1, entry.getType().name());
             if (entry.getCounterpartId() != null) {
                 ps.setString(2, entry.getCounterpartId().toString());
