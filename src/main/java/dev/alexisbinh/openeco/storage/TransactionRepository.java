@@ -58,6 +58,20 @@ public interface TransactionRepository {
             long fromMs, long toMs, @Nullable String currencyId) throws SQLException;
 
     /**
+     * Payments received by the account since {@code sinceMs} whose transaction id is at most
+     * {@code maxId}, newest first. The id bound is the point from which live notifications take over.
+     */
+    default List<TransactionEntry> getReceivedPaymentsUpTo(UUID targetId, int limit, long sinceMs, long maxId)
+            throws SQLException {
+        return getTransactions(targetId, limit, 0, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
+    }
+
+    default int countReceivedPaymentsUpTo(UUID targetId, long sinceMs, long maxId) throws SQLException {
+        return countTransactions(targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
+    }
+
+
+    /**
      * Deletes all transactions with {@code ts < cutoffMs}.
      *
      * @return number of rows deleted

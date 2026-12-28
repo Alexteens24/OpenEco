@@ -1544,7 +1544,7 @@ final class EconomyOperations {
                     AccountService.TREASURY_ACCOUNT_ID, outcome.treasuryBefore(), outcome.treasuryAfter(),
                     BalanceChangeEvent.Reason.GIVE, currency.id()));
         }
-        return PayResult.success(scaled, received, tax);
+        return PayResult.success(scaled, received, tax, outcome.receivedTransactionId());
     }
 
     private ExchangeResult executeDbConvertCurrency(UUID id, CurrencyDefinition from, CurrencyDefinition to,

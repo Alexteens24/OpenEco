@@ -37,6 +37,7 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -151,6 +152,8 @@ public class AccountService {
     private boolean crossServerModeInitialized;
     private final AtomicBoolean leaderboardRefreshRunning = new AtomicBoolean();
     private final AtomicBoolean onlineAccountRefreshRunning = new AtomicBoolean();
+    private final ReceivedPaymentTracker receivedPaymentTracker;
+    private volatile @Nullable ReceivedPaymentSink receivedPaymentSink;
     private final AtomicBoolean lazyLeaderboardDirty = new AtomicBoolean();
     private final AtomicLong accountIdentityVersion = new AtomicLong();
     private volatile boolean lazyAccountMode;
@@ -171,6 +174,7 @@ public class AccountService {
                    FileConfiguration config, EventDispatcher eventDispatcher) {
         this.repository = repository;
         this.log = log;
+        this.receivedPaymentTracker = new ReceivedPaymentTracker(repository, log);
         this.eventDispatcher = eventDispatcher;
         this.transactionHistoryService = new TransactionHistoryService(repository, threadNamePrefix, this.log);
         this.persistenceManager = new AccountPersistenceManager(
@@ -276,6 +280,15 @@ public class AccountService {
             throw new IllegalArgumentException(
                     "cross-server.write-mode=db-authoritative requires cross-server.enabled=true");
         }
+        if (updated.crossServerPayReceivedNotifications()
+                && !(requestedCrossServerEnabled && requestedWriteMode == CrossServerWriteMode.DB_AUTHORITATIVE)) {
+            throw new IllegalArgumentException("notifications.pay-received.cross-server requires "
+                    + "cross-server.enabled=true and cross-server.write-mode=db-authoritative");
+        }
+        if (updated.crossServerPayReceivedNotifications() && requestedRefreshIntervalSeconds == 0) {
+            log.warning("notifications.pay-received.cross-server has no effect while "
+                    + "cross-server.refresh-interval-seconds is 0");
+        }
         if (crossServerModeInitialized && requestedCrossServerEnabled != crossServerEnabled) {
             throw new IllegalArgumentException("cross-server.enabled requires a server restart");
         }
@@ -303,6 +316,7 @@ public class AccountService {
         leaderboardCache.configureCurrencies(updated.currencies().all().stream().map(CurrencyDefinition::id).toList());
         leaderboardCache.markAllDirty();
         totalSupplyCache.clear();
+        syncReceivedPaymentTracking();
     }
 
     public boolean isCrossServerEnabled() {
@@ -749,6 +763,16 @@ public class AccountService {
             throws SQLException {
         return transactionHistoryService.getTransactions(
                 playerId, 1, limit, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
+    }
+
+    /** Like {@link #getRecentReceivedPayments(UUID, long, int)}, limited to transactions up to {@code maxId}. */
+    public List<TransactionEntry> getRecentReceivedPayments(UUID playerId, long sinceMs, int limit, long maxId)
+            throws SQLException {
+        return repository.getReceivedPaymentsUpTo(playerId, limit, sinceMs, maxId);
+    }
+
+    public int countReceivedPayments(UUID playerId, long sinceMs, long maxId) throws SQLException {
+        return repository.countReceivedPaymentsUpTo(playerId, sinceMs, maxId);
     }
 
     public int countReceivedPayments(UUID playerId, long sinceMs) throws SQLException {
@@ -1221,6 +1245,7 @@ public class AccountService {
                 }
             }
             if (staleIds.isEmpty()) {
+                notifyRemotePayments(staleIds);
                 return 0;
             }
 
@@ -1240,6 +1265,7 @@ public class AccountService {
             if (updated > 0) {
                 markAllLeaderboardsDirty();
             }
+            notifyRemotePayments(staleIds);
             return updated;
         } finally {
             onlineAccountRefreshRunning.set(false);
@@ -1268,7 +1294,11 @@ public class AccountService {
                 }
                 synchronized (live) {
                     String oldName = live.getLastKnownName();
+                    long oldVersion = live.getVersion();
                     if (accountRegistry.refreshInPlaceIfNotStale(fresh)) {
+                        if (fresh.getVersion() > oldVersion) {
+                            receivedPaymentTracker.markForCheck(fresh.getId());
+                        }
                         if (!oldName.equals(fresh.getLastKnownName())) {
                             accountIdentityVersion.incrementAndGet();
                             lazyAccountLoader.clearMissingName(AccountRegistry.normalizeName(fresh.getLastKnownName()));
@@ -1290,8 +1320,12 @@ public class AccountService {
                 }
                 synchronized (live) {
                     String oldName = live.getLastKnownName();
+                    long oldVersion = live.getVersion();
                     if (!accountRegistry.refreshInPlaceIfNotStale(fresh)) {
                         return false;
+                    }
+                    if (fresh.getVersion() > oldVersion) {
+                        receivedPaymentTracker.markForCheck(fresh.getId());
                     }
                     if (!oldName.equals(fresh.getLastKnownName())) {
                         accountIdentityVersion.incrementAndGet();
@@ -1352,6 +1386,121 @@ public class AccountService {
 
     public void markAccountOffline(UUID id) {
         accountRegistry.markOffline(id);
+        receivedPaymentTracker.stop(id);
+    }
+
+    /** Sets where payments written by other backends are announced; {@code null} disables it. */
+    public void setReceivedPaymentSink(@Nullable ReceivedPaymentSink sink) {
+        this.receivedPaymentSink = sink;
+    }
+
+    /**
+     * True when recipients are told about {@code /pay} payments that another backend wrote. Requires
+     * {@code db-authoritative} mode, because it relies on the online-account version poll.
+     */
+    public boolean isCrossServerPayNotificationEnabled() {
+        return config.crossServerPayReceivedNotifications() && isDbAuthoritativeCrossServerEnabled();
+    }
+
+    /** Returned by {@link #completeReceivedPaymentTracking} when the session is no longer current. */
+    public static final long TRACKING_SUPERSEDED = -1L;
+
+    /** Returned by {@link #completeReceivedPaymentTracking} when payments are not tracked live. */
+    public static final long TRACKING_OFF = Long.MAX_VALUE;
+
+    /** One login session of a player whose payments are tracked live. */
+    public static final class PaymentTrackingSession {
+        private final UUID accountId;
+        private final ReceivedPaymentTracker.Cursor cursor;
+
+        private PaymentTrackingSession(UUID accountId, ReceivedPaymentTracker.Cursor cursor) {
+            this.accountId = accountId;
+            this.cursor = cursor;
+        }
+    }
+
+    /**
+     * Reads the id from which live payment notifications start for a player who is about to join.
+     * Call it during the asynchronous pre-login, before the player is online.
+     */
+    public void prepareReceivedPaymentTracking(UUID id) {
+        if (!isCrossServerPayNotificationEnabled()) {
+            return;
+        }
+        try {
+            receivedPaymentTracker.prepare(id);
+        } catch (SQLException e) {
+            log.warning("Failed to read the notification boundary for " + id + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * Starts the tracking session of a player who just joined. Does no I/O, so it may run on the
+     * main thread; returns {@code null} when live notifications are off.
+     */
+    public @Nullable PaymentTrackingSession beginReceivedPaymentTracking(UUID id) {
+        if (!isCrossServerPayNotificationEnabled()) {
+            return null;
+        }
+        return new PaymentTrackingSession(id, receivedPaymentTracker.begin(id));
+    }
+
+    /**
+     * Finishes the start of a session; call off the main thread. Payments with an id above the
+     * returned value are announced live, so the offline summary must stop at it.
+     *
+     * @return the boundary id, {@link #TRACKING_OFF} when payments are not tracked live, or
+     *         {@link #TRACKING_SUPERSEDED} when the player left or reconnected meanwhile
+     */
+    public long completeReceivedPaymentTracking(@Nullable PaymentTrackingSession session) {
+        if (session == null) {
+            return TRACKING_OFF;
+        }
+        try {
+            return receivedPaymentTracker.complete(session.accountId, session.cursor);
+        } catch (SQLException e) {
+            log.warning("Failed to start cross-server payment notifications for " + session.accountId
+                    + ": " + e.getMessage());
+            receivedPaymentTracker.stopSession(session.accountId, session.cursor);
+            return TRACKING_OFF;
+        }
+    }
+
+    /**
+     * Claims the announcement of a payment the {@code /pay} command just wrote, by the id of its
+     * {@code PAY_RECEIVED} row. Returns false when the cross-server poll already announced it, so the
+     * command must not announce it again; true in every other case, including when the feature is off.
+     */
+    public boolean claimPayAnnouncement(UUID recipientId, long transactionId) {
+        return receivedPaymentTracker.claimLocal(recipientId, transactionId);
+    }
+
+    /**
+     * Makes the tracked players match the current configuration. Enabling the setting on a reload
+     * starts tracking the players who are already online; disabling it drops all cursors.
+     */
+    private void syncReceivedPaymentTracking() {
+        if (!isCrossServerPayNotificationEnabled()) {
+            receivedPaymentTracker.stopAll();
+            return;
+        }
+        Collection<UUID> online = accountRegistry.getOnlineAccountIds();
+        if (online.isEmpty()) {
+            return;
+        }
+        try {
+            receivedPaymentTracker.startAll(online);
+        } catch (SQLException e) {
+            log.warning("Failed to start cross-server payment notifications for online players: " + e.getMessage());
+        }
+    }
+
+    private void notifyRemotePayments(Collection<UUID> stale) {
+        ReceivedPaymentSink sink = receivedPaymentSink;
+        if (sink == null || !isCrossServerPayNotificationEnabled()) {
+            return;
+        }
+        receivedPaymentTracker.onPoll(stale, sink);
     }
 
     public boolean evictAccountIfClean(UUID id) {

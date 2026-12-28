@@ -97,6 +97,9 @@ public class PlayerConnectionListener implements Listener {
         if (previous != null) {
             previous.prepared().close();
         }
+        // The boundary between this login's offline summary and its live notifications is fixed here,
+        // before the player is online.
+        service.prepareReceivedPaymentTracking(id);
         if (plugin != null) {
             plugin.getServer().getAsyncScheduler().runDelayed(plugin, ignored -> {
                 if (loginPins.remove(id, pin)) pin.prepared().close();
@@ -177,9 +180,15 @@ public class PlayerConnectionListener implements Listener {
             return;
         }
         long now = System.currentTimeMillis();
+        // Created here, on the join event, so the session identifies this login and no later one.
+        AccountService.PaymentTrackingSession session = service.beginReceivedPaymentTracking(uuid);
         plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
             if (!plugin.isEnabled()) {
                 return;
+            }
+            long boundary = service.completeReceivedPaymentTracking(session);
+            if (boundary == AccountService.TRACKING_SUPERSEDED) {
+                return; // the player left or reconnected: that login does its own join work
             }
             if (service.isOfflinePaymentNotificationsEnabled()) {
                 long lastSeen;
@@ -191,7 +200,7 @@ public class PlayerConnectionListener implements Listener {
                 }
                 if (lastSeen > 0) {
                     try {
-                        notifyOfflinePayments(player, uuid, lastSeen, now);
+                        notifyOfflinePayments(player, uuid, lastSeen, now, boundary);
                     } catch (SQLException e) {
                         log.warning("Failed to load offline payments for " + player.getName() + ": "
                                 + e.getMessage());
@@ -203,14 +212,15 @@ public class PlayerConnectionListener implements Listener {
         });
     }
 
-    private void notifyOfflinePayments(Player player, UUID uuid, long lastSeen, long now) throws SQLException {
+    private void notifyOfflinePayments(Player player, UUID uuid, long lastSeen, long now, long boundary)
+            throws SQLException {
         long since = Math.max(lastSeen, now - service.getOfflinePaymentNotificationMaxAgeDays() * 86_400_000L);
         int maxLines = service.getOfflinePaymentNotificationMaxLines();
-        List<TransactionEntry> entries = service.getRecentReceivedPayments(uuid, since, maxLines);
+        List<TransactionEntry> entries = service.getRecentReceivedPayments(uuid, since, maxLines, boundary);
         if (entries.isEmpty()) {
             return;
         }
-        int total = service.countReceivedPayments(uuid, since);
+        int total = service.countReceivedPayments(uuid, since, boundary);
         Map<UUID, String> names = service.loadAccountNames(entries.stream()
                 .map(TransactionEntry::getCounterpartId)
                 .filter(Objects::nonNull)

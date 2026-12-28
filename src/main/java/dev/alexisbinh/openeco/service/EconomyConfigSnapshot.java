@@ -55,6 +55,7 @@ record EconomyConfigSnapshot(
         int offlinePaymentNotificationMaxAgeDays,
         NotificationSound payReceivedSound,
         NotificationSound paySentSound,
+        boolean crossServerPayReceivedNotifications,
         NumberSuffixes numberSuffixes,
         Map<String, PayCurrencyRule> payCurrencyOverrides
 ) {
@@ -134,6 +135,7 @@ record EconomyConfigSnapshot(
                         NotificationSound.PAY_RECEIVED_DEFAULT),
                 NotificationSound.from(config, "notifications.pay-sent.sound",
                         NotificationSound.PAY_SENT_DEFAULT),
+                config.getBoolean("notifications.pay-received.cross-server", false),
                 NumberSuffixes.from(config),
                 payCurrencyOverrides);
     }

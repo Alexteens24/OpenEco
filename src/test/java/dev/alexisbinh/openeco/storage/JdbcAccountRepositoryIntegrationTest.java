@@ -1114,6 +1114,27 @@ class JdbcAccountRepositoryIntegrationTest {
     }
 
     @Test
+    void unboundedReceivedPaymentQueriesWorkOnLegacySqliteWithoutTransactionsId() throws Exception {
+        String filename = "legacy-sqlite-received.db";
+        UUID accountId = UUID.randomUUID();
+        try (Connection conn = DriverManager.getConnection(DatabaseDialect.SQLITE.getJdbcUrl(tempDir.toString(), filename))) {
+            seedLegacySchemaWithoutTransactionsPrimaryKey(conn, accountId);
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute("INSERT INTO transactions(type,counterpart_id,target_id,amount,balance_before,balance_after,ts)"
+                        + " VALUES('PAY_RECEIVED',NULL,'" + accountId + "',7.00,42.50,49.50,500)");
+            }
+        }
+
+        JdbcAccountRepository repository = new JdbcAccountRepository(DatabaseDialect.SQLITE, tempDir.toString(), filename);
+        try {
+            assertEquals(1, repository.countReceivedPaymentsUpTo(accountId, 0L, Long.MAX_VALUE));
+            assertEquals(1, repository.getReceivedPaymentsUpTo(accountId, 10, 0L, Long.MAX_VALUE).size());
+        } finally {
+            repository.close();
+        }
+    }
+
+    @Test
     void payBlockedUpgradesLegacyAccountsAndRoundTripsAcrossLocalDialects() throws Exception {
         for (DatabaseDialect dialect : List.of(DatabaseDialect.SQLITE, DatabaseDialect.H2)) {
             String filename = "pay-blocked-" + dialect.name().toLowerCase(Locale.ROOT)

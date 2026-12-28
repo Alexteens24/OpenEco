@@ -19,6 +19,7 @@ package dev.alexisbinh.openeco.storage;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.alexisbinh.openeco.model.AccountRecord;
+import dev.alexisbinh.openeco.model.ReceivedPayment;
 import dev.alexisbinh.openeco.model.TransactionEntry;
 import dev.alexisbinh.openeco.model.TransactionType;
 import dev.alexisbinh.openeco.service.AmountBounds;
@@ -607,6 +608,51 @@ public class JdbcAccountRepository implements AccountRepository {
     }
 
     @Override
+    public long loadMaxTransactionId() throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT COALESCE(MAX(id), 0) FROM transactions");
+             ResultSet rs = ps.executeQuery()) {
+            return rs.next() ? rs.getLong(1) : 0L;
+        }
+    }
+
+    @Override
+    public List<ReceivedPayment> loadReceivedPaymentsAfter(Collection<UUID> targetIds, long afterId)
+            throws SQLException {
+        if (targetIds.isEmpty()) return List.of();
+        List<UUID> ids = targetIds.stream().distinct().toList();
+        List<ReceivedPayment> result = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection()) {
+            for (int start = 0; start < ids.size(); start += 500) {
+                List<UUID> batch = ids.subList(start, Math.min(ids.size(), start + 500));
+                String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
+                String sql = "SELECT id,target_id,counterpart_id,amount,currency_id,ts FROM transactions"
+                        + " WHERE type=? AND id>? AND target_id IN (" + placeholders + ") ORDER BY id";
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    int idx = 1;
+                    ps.setString(idx++, TransactionType.PAY_RECEIVED.name());
+                    ps.setLong(idx++, afterId);
+                    for (UUID id : batch) ps.setString(idx++, id.toString());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            String counterpart = rs.getString("counterpart_id");
+                            result.add(new ReceivedPayment(
+                                    rs.getLong("id"),
+                                    UUID.fromString(rs.getString("target_id")),
+                                    counterpart != null ? UUID.fromString(counterpart) : null,
+                                    rs.getBigDecimal("amount"),
+                                    rs.getString("currency_id"),
+                                    rs.getLong("ts")));
+                        }
+                    }
+                }
+            }
+        }
+        result.sort(java.util.Comparator.comparingLong(ReceivedPayment::id));
+        return result;
+    }
+
+    @Override
     public List<AccountRecord> loadAccounts(Collection<UUID> accountIds) throws SQLException {
         if (accountIds.isEmpty()) return List.of();
         List<UUID> ids = accountIds.stream().distinct().toList();
@@ -1184,7 +1230,7 @@ public class JdbcAccountRepository implements AccountRepository {
             insertTransactionOnConnection(conn, new TransactionEntry(
                     TransactionType.PAY_SENT, request.toId(), request.fromId(), request.amount(),
                     fromBefore, fromAfter, now, null, null, request.currencyId()));
-            insertTransactionOnConnection(conn, new TransactionEntry(
+            long receivedTransactionId = insertTransactionOnConnection(conn, new TransactionEntry(
                     TransactionType.PAY_RECEIVED, request.fromId(), request.toId(), request.received(),
                     toBefore, toAfter, now, null, null, request.currencyId()));
 
@@ -1201,7 +1247,7 @@ public class JdbcAccountRepository implements AccountRepository {
                     treasuryCredited ? treasury.before() : null,
                     treasuryCredited ? treasury.after() : null,
                     treasuryCredited ? treasury.newVersion() : 0L,
-                    now);
+                    now, receivedTransactionId);
         });
     }
 
@@ -1605,11 +1651,14 @@ public class JdbcAccountRepository implements AccountRepository {
         }
     }
 
-    private void insertTransactionOnConnection(Connection conn, TransactionEntry entry) throws SQLException {
+    /** Inserts one history row inside the caller's transaction and returns its generated id (0 if unavailable). */
+    private long insertTransactionOnConnection(Connection conn, TransactionEntry entry) throws SQLException {
         long persistedTimestamp = resolvePersistedTimestamp(conn, entry.getTargetId(), entry.getTimestamp());
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO transactions(type,counterpart_id,target_id,amount,balance_before,balance_after,ts,source,note,currency_id) "
-                        + "VALUES(?,?,?,?,?,?,?,?,?,?)")) {
+                        + "VALUES(?,?,?,?,?,?,?,?,?,?)", new String[] {"id"})) {
+            // Ask for the id column by name: PostgreSQL otherwise returns every column in table order,
+            // and on tables that got "id" through an ALTER it is not the first one.
             ps.setString(1, entry.getType().name());
             if (entry.getCounterpartId() != null) {
                 ps.setString(2, entry.getCounterpartId().toString());
@@ -1637,6 +1686,9 @@ public class JdbcAccountRepository implements AccountRepository {
                 ps.setNull(10, Types.VARCHAR);
             }
             ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                return keys.next() ? keys.getLong(1) : 0L;
+            }
         }
     }
 
@@ -2084,6 +2136,51 @@ public class JdbcAccountRepository implements AccountRepository {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             bindFilterParams(ps, targetId, type, fromMs, toMs, currencyId, 1);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        }
+    }
+
+    @Override
+    public List<TransactionEntry> getReceivedPaymentsUpTo(UUID targetId, int limit, long sinceMs, long maxId)
+            throws SQLException {
+        if (maxId == Long.MAX_VALUE) {
+            // No bound: SQLite databases from before 1.8 have no transactions.id, so do not name it.
+            return getTransactions(targetId, limit, 0, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
+        }
+        String sql = buildFilteredSql(
+                "SELECT type,counterpart_id,target_id,amount,balance_before,balance_after,ts,source,note,currency_id "
+                + "FROM transactions", targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null)
+            + " AND id<=? ORDER BY ts DESC, amount DESC, balance_after DESC, balance_before DESC, type DESC,"
+            + " COALESCE(counterpart_id, '') DESC, COALESCE(source, '') DESC, COALESCE(note, '') DESC"
+            + " LIMIT ?";
+        List<TransactionEntry> result = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            int idx = bindFilterParams(ps, targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null, 1);
+            ps.setLong(idx++, maxId);
+            ps.setInt(idx, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(mapRow(rs));
+                }
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public int countReceivedPaymentsUpTo(UUID targetId, long sinceMs, long maxId) throws SQLException {
+        if (maxId == Long.MAX_VALUE) {
+            return countTransactions(targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
+        }
+        String sql = buildFilteredSql("SELECT COUNT(*) FROM transactions",
+                targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null) + " AND id<=?";
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            int idx = bindFilterParams(ps, targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null, 1);
+            ps.setLong(idx, maxId);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getInt(1) : 0;
             }

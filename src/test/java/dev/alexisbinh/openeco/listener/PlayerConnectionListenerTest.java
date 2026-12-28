@@ -124,8 +124,10 @@ class PlayerConnectionListenerTest {
         TransactionEntry entry = new TransactionEntry(TransactionType.PAY_RECEIVED, senderId, accountId,
                 new BigDecimal("2.00"), new BigDecimal("5.00"), new BigDecimal("7.00"),
                 lastSeen + 1_000L, null, null, "openeco");
-        when(service.getRecentReceivedPayments(accountId, lastSeen, 5)).thenReturn(List.of(entry));
-        when(service.countReceivedPayments(accountId, lastSeen)).thenReturn(1);
+        when(service.completeReceivedPaymentTracking(any())).thenReturn(AccountService.TRACKING_OFF);
+        when(service.getRecentReceivedPayments(accountId, lastSeen, 5, AccountService.TRACKING_OFF))
+                .thenReturn(List.of(entry));
+        when(service.countReceivedPayments(accountId, lastSeen, AccountService.TRACKING_OFF)).thenReturn(1);
         when(service.loadAccountNames(List.of(senderId))).thenReturn(Map.of(senderId, "Bob"));
         when(service.format(new BigDecimal("2.00"), "openeco")).thenReturn("$2.00");
         when(player.getScheduler()).thenReturn(entityScheduler);

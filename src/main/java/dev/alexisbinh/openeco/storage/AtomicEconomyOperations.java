@@ -156,8 +156,18 @@ public final class AtomicEconomyOperations {
             @Nullable BigDecimal treasuryBefore,
             @Nullable BigDecimal treasuryAfter,
             long treasuryNewVersion,
-            long updatedAt
+            long updatedAt,
+            long receivedTransactionId
     ) {
+        /** Outcome without a known history id for the recipient's {@code PAY_RECEIVED} row. */
+        public PayOutcome(Status status, BigDecimal fromBefore, BigDecimal fromAfter, BigDecimal toBefore,
+                          BigDecimal toAfter, long fromNewVersion, long toNewVersion, boolean treasuryCredited,
+                          @Nullable BigDecimal treasuryBefore, @Nullable BigDecimal treasuryAfter,
+                          long treasuryNewVersion, long updatedAt) {
+            this(status, fromBefore, fromAfter, toBefore, toAfter, fromNewVersion, toNewVersion,
+                    treasuryCredited, treasuryBefore, treasuryAfter, treasuryNewVersion, updatedAt, 0L);
+        }
+
         public boolean isSuccess() {
             return status == Status.SUCCESS;
         }

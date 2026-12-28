@@ -17,6 +17,7 @@
 package dev.alexisbinh.openeco.storage;
 
 import dev.alexisbinh.openeco.model.AccountRecord;
+import dev.alexisbinh.openeco.model.ReceivedPayment;
 import dev.alexisbinh.openeco.service.LeaderboardExclusions;
 import dev.alexisbinh.openeco.service.LeaderboardView;
 import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.AccountStateOutcome;
@@ -77,6 +78,21 @@ public interface AccountRepository extends TransactionRepository {
             loadAccount(accountId).ifPresent(record -> result.put(accountId, record.getLastKnownName()));
         }
         return Map.copyOf(result);
+    }
+
+    /** Highest {@code transactions.id} currently stored, or {@code 0} when the table is empty. */
+    default long loadMaxTransactionId() throws SQLException {
+        return 0L;
+    }
+
+    /**
+     * Loads {@code PAY_RECEIVED} rows for the given recipients with {@code id > afterId}, ordered by
+     * id. The id alone decides whether a row is new: timestamps come from each backend's own clock
+     * and are not comparable between backends.
+     */
+    default List<ReceivedPayment> loadReceivedPaymentsAfter(Collection<UUID> targetIds, long afterId)
+            throws SQLException {
+        return List.of();
     }
 
     default Map<UUID, Long> loadVersions(Collection<UUID> accountIds) throws SQLException {

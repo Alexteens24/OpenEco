@@ -23,6 +23,7 @@ import dev.alexisbinh.openeco.crossserver.CrossServerMessenger;
 import dev.alexisbinh.openeco.economy.OpenEcoEconomyProvider;
 import dev.alexisbinh.openeco.economy.OpenEcoLegacyEconomyProvider;
 import dev.alexisbinh.openeco.listener.PlayerConnectionListener;
+import dev.alexisbinh.openeco.listener.ReceivedPaymentNotifier;
 import dev.alexisbinh.openeco.placeholder.OpenEcoPlaceholderExpansion;
 import dev.alexisbinh.openeco.service.AccountService;
 import dev.alexisbinh.openeco.storage.AccountRepository;
@@ -173,6 +174,7 @@ public class OpenEcoPlugin extends JavaPlugin {
         // ── Listener ──────────────────────────────────────────────────────────
         getServer().getPluginManager().registerEvents(
             new PlayerConnectionListener(service, messages, getLogger(), this), this);
+        service.setReceivedPaymentSink(new ReceivedPaymentNotifier(this, service, messages));
 
         // ── Cross-server plugin messaging channel ─────────────────────────────
         if (service.isCrossServerEnabled()) {
