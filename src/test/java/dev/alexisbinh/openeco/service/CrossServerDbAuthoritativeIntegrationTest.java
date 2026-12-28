@@ -207,9 +207,9 @@ class CrossServerDbAuthoritativeIntegrationTest {
 
     @Test
     void reproIssue102StaleCrossServerWritesNeverLoseUpdates() throws Exception {
-        String dbFile = tempDir.resolve("cross-repro").toString();
-        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
-        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        String dbName = "cross-repro";
+        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
+        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
         AccountService serverA = new AccountService(repoA, Logger.getLogger("ServerA"), "server-a",
                 dbAuthoritativeConfig(false), event -> {});
         AccountService serverB = new AccountService(repoB, Logger.getLogger("ServerB"), "server-b",
@@ -248,9 +248,9 @@ class CrossServerDbAuthoritativeIntegrationTest {
 
     @Test
     void concurrentPayWithTreasuryDeltaAndReverseTransfersConserveMoney() throws Exception {
-        String dbFile = tempDir.resolve("cross-concurrent").toString();
-        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
-        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        String dbName = "cross-concurrent";
+        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
+        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
         AccountService serverA = new AccountService(repoA, Logger.getLogger("ServerA"), "server-a",
                 dbAuthoritativeConfig(true), event -> {});
         AccountService serverB = new AccountService(repoB, Logger.getLogger("ServerB"), "server-b",
@@ -307,9 +307,9 @@ class CrossServerDbAuthoritativeIntegrationTest {
 
     @Test
     void multiCurrencyUpdateDoesNotDropOtherCurrencyAddedByOtherServer() throws Exception {
-        String dbFile = tempDir.resolve("cross-multicurrency").toString();
-        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
-        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        String dbName = "cross-multicurrency";
+        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
+        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
         AccountService serverA = new AccountService(repoA, Logger.getLogger("ServerA"), "server-a",
                 dbAuthoritativeConfig(false), event -> {});
         AccountService serverB = new AccountService(repoB, Logger.getLogger("ServerB"), "server-b",
@@ -335,9 +335,9 @@ class CrossServerDbAuthoritativeIntegrationTest {
 
     @Test
     void freezeDeleteOptimisticFlushAndQuitEvictionBehaveCorrectly() throws Exception {
-        String dbFile = tempDir.resolve("cross-lifecycle").toString();
-        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
-        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        String dbName = "cross-lifecycle";
+        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
+        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
         AccountService serverA = new AccountService(repoA, Logger.getLogger("ServerA"), "server-a",
                 dbAuthoritativeConfig(false), event -> {});
         AccountService serverB = new AccountService(repoB, Logger.getLogger("ServerB"), "server-b",
@@ -378,8 +378,8 @@ class CrossServerDbAuthoritativeIntegrationTest {
 
     @Test
     void preEventCancellationPreventsDatabaseWrite() throws Exception {
-        String dbFile = tempDir.resolve("cross-cancel").toString();
-        JdbcAccountRepository repo = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        String dbName = "cross-cancel";
+        JdbcAccountRepository repo = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
         EventDispatcher cancellingDispatcher = new EventDispatcher() {
             @Override
             public void dispatch(org.bukkit.event.Event event) {
@@ -404,8 +404,8 @@ class CrossServerDbAuthoritativeIntegrationTest {
 
     @Test
     void configRejectsDbAuthoritativeWithoutCrossServerEnabledAndOnReloadChange() throws Exception {
-        String dbFile = tempDir.resolve("cross-cfg").toString();
-        JdbcAccountRepository repo = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        String dbName = "cross-cfg";
+        JdbcAccountRepository repo = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
         try {
             YamlConfiguration invalid = dbAuthoritativeConfig(false);
             invalid.set("cross-server.enabled", false);
@@ -560,9 +560,9 @@ class CrossServerDbAuthoritativeIntegrationTest {
 
     @Test
     void payBlockedSyncsAndBlocksPayAcrossDbAuthoritativeServersAndPreservesInSnapshots() throws Exception {
-        String dbFile = tempDir.resolve("cross-paytoggle").toString();
-        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
-        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        String dbName = "cross-paytoggle";
+        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
+        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
         AccountService serverA = new AccountService(repoA, Logger.getLogger("ServerA"), "server-a",
                 dbAuthoritativeConfig(false), event -> {});
         AccountService serverB = new AccountService(repoB, Logger.getLogger("ServerB"), "server-b",
@@ -608,9 +608,9 @@ class CrossServerDbAuthoritativeIntegrationTest {
 
     @Test
     void previewTransferReadsFreshDbStateAndOnlinePollingRefreshesRemoteWritesRenamesAndTreasury() throws Exception {
-        String dbFile = tempDir.resolve("cross-stale-reads").toString();
-        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
-        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        String dbName = "cross-stale-reads";
+        JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
+        JdbcAccountRepository repoB = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
         AccountService serverA = new AccountService(repoA, Logger.getLogger("ServerA"), "server-a",
                 dbAuthoritativeConfig(true), event -> {});
         AccountService serverB = new AccountService(repoB, Logger.getLogger("ServerB"), "server-b",
@@ -663,8 +663,8 @@ class CrossServerDbAuthoritativeIntegrationTest {
 
     @Test
     void configRejectsNegativeRefreshInterval() throws Exception {
-        String dbFile = tempDir.resolve("cross-poll-cfg").toString();
-        JdbcAccountRepository repo = new JdbcAccountRepository(DatabaseDialect.H2, "", dbFile, "openeco");
+        String dbName = "cross-poll-cfg";
+        JdbcAccountRepository repo = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");
         try {
             YamlConfiguration invalid = dbAuthoritativeConfig(false);
             invalid.set("cross-server.refresh-interval-seconds", -1);
