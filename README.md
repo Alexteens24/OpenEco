@@ -29,9 +29,11 @@ Account state lives in memory for fast reads and writes. JDBC persistence handle
 ## Requirements
 
 - Java 25
-- Paper 1.21+ or Folia 1.21+
+- Paper or Folia with Java 25 plugin support
 - [Vault](https://www.spigotmc.org/resources/vault.34315/) or [VaultUnlocked](https://github.com/TheNewEconomy/VaultUnlocked) (hard dependency; the plugin name must be `Vault`)
 - [PlaceholderAPI](https://placeholderapi.com/) (optional)
+
+OpenEco 1.8.0 was tested on Paper 1.21.11 build 133 and 26.2 build 129. Paper 1.21 build 130 cannot load Java 25 plugins. See the [upgrade guide](https://alexteens24.github.io/OpenEco/docs/installation#upgrading-from-1-7-0-or-1-6-1) before updating.
 
 ## Quick start
 
@@ -50,8 +52,9 @@ For network mode and full setup details, see the [Installation guide](https://al
 | `/balance [player] [currency]` | Check your balance or another player's |
 | `/baltop [page] [currency]` | Richest players leaderboard |
 | `/pay <player> <amount> [currency]` | Send money to another player |
+| `/paytoggle [on\|off]` | Allow or block incoming player payments |
 | `/history [self\|player] [page] [currency]` | Transaction history |
-| `/eco <give\|take\|set\|reset\|delete\|freeze\|unfreeze\|rename\|reload>` | Admin tools for balances and accounts |
+| `/eco <give\|take\|set\|reset\|delete\|freeze\|unfreeze\|rename\|info\|supply\|reload>` | Admin tools for balances and accounts |
 | `/openecomigrate <source>` | Import from another economy plugin or migrate storage |
 
 Command names, aliases, and enabled flags are configurable. Permission nodes and defaults are listed on the [Permissions](https://alexteens24.github.io/OpenEco/docs/permissions) page.
@@ -60,7 +63,7 @@ Command names, aliases, and enabled flags are configurable. Permission nodes and
 
 Use SQLite (default) or H2 for a single server, or MySQL, MariaDB, or PostgreSQL through HikariCP when you need one shared remote database.
 
-Cross-server mode is handoff sync, not a distributed ledger: accounts are flushed on server switch and refreshed before join, and simultaneous writes to the same account from multiple live backends are not safe. It requires a remote backend and the OpenEco Proxy addon on Velocity.
+With cross-server mode enabled, the default `handoff` mode assumes a single writer per account. Use the Velocity addon to coordinate server switches. If multiple backends write to the same account, choose `db-authoritative` on all backends and review the [network setup](https://alexteens24.github.io/OpenEco/docs/installation#network-mode).
 
 ## Addons
 

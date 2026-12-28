@@ -124,7 +124,7 @@ There is no built-in command to rename a currency ID (`/eco rename` only renames
 3. Update `account_balances` and `transactions` (run inside a transaction where supported):
    ```sql
    UPDATE account_balances SET currency_id = 'new_id' WHERE currency_id = 'old_id';
-   -- v1.8.0-snapshot and later (skip on 1.7.0, where this column does not exist):
+   -- v1.8.0 and later (skip on 1.7.0, where this column does not exist):
    UPDATE account_balances SET normalized_currency_id = LOWER(TRIM(currency_id)) WHERE currency_id = 'new_id';
 
    UPDATE transactions SET currency_id = 'new_id' WHERE currency_id = 'old_id';

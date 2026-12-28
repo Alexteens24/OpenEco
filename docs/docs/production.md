@@ -12,7 +12,7 @@ Use OpenEco when you want a single-server-first economy for Paper or Folia, with
 ## Not a fit
 
 - Real-time distributed balance replication across every backend.
-- Multiple live backends mutating the same account simultaneously.
+- Simultaneous writes to the same account in `handoff` mode.
 - Network mode on SQLite or H2.
 - Shared accounts between players.
 - Per-currency cooldown or tax rules beyond the current feature set.
@@ -20,7 +20,7 @@ Use OpenEco when you want a single-server-first economy for Paper or Folia, with
 ## Before you launch
 
 1. Install Java 25.
-2. Install Paper 1.21+ or Folia 1.21+.
+2. Install Paper or Folia with Java 25 plugin support.
 3. Install Vault or VaultUnlocked.
 4. Start once so `plugins/openeco/config.yml` is created.
 5. Review storage, autosave, pay, history retention, and messages.
@@ -30,7 +30,7 @@ Use OpenEco when you want a single-server-first economy for Paper or Folia, with
 For network mode, also:
 
 1. Use MySQL, MariaDB, or PostgreSQL.
-2. Install the proxy addon JAR on Velocity.
+2. For handoff mode, install the proxy addon JAR on Velocity.
 3. Enable `cross-server.enabled: true` on every backend.
 4. Restart the proxy and all backends.
 

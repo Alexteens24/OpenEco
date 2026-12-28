@@ -25,7 +25,7 @@ If you need a distributed ledger or live balance broadcasts to every backend, Op
 
 ## Requirements
 
-- Paper 1.21+ or Folia 1.21+
+- Paper or Folia with Java 25 plugin support
 - Java 25
 - [Vault](https://www.spigotmc.org/resources/vault.34315/) or [VaultUnlocked](https://github.com/TheNewEconomy/VaultUnlocked)
 - [PlaceholderAPI](https://placeholderapi.com/) (optional)

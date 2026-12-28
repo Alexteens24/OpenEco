@@ -45,7 +45,7 @@ Pay supports configurable cooldown, tax percentage, minimum amount, and a confir
 
 On servers with the Paper Dialog API (Paper/Folia 1.21.7+), OpenEco renders `/balance`, `/baltop`, `/history`, and the `/pay` confirmation as native in-game dialogs. Buttons for page navigation, balance shortcuts, and confirm/cancel re-run the same namespaced commands as the chat buttons, so permissions, currency rules, and the pending-payment timeout apply unchanged.
 
-Older servers (1.21–1.21.6) and console senders keep the existing chat output. Chat pages gain clickable Prev/Next links so paging no longer means retyping the command. Both behaviors are controlled by the `ui` section in `config.yml` and hot-apply on `/eco reload`; a missing Dialog API is detected at startup and falls back to chat automatically.
+Servers without the Dialog API and console senders keep the existing chat output. Chat pages gain clickable Prev/Next links so paging no longer means retyping the command. Both behaviors are controlled by the `ui` section in `config.yml` and hot-apply on `/eco reload`; a missing Dialog API is detected at startup and falls back to chat automatically.
 
 The same section tunes the dialogs themselves: per-command switches (keep chat for `/bal` while `/baltop` stays a dialog), button width and columns, Escape-to-close, optional Close buttons, optional balance shortcuts, and hover tooltips for every dialog button via the `messages` section.
 
@@ -81,19 +81,18 @@ When `cross-server.enabled` is true and every backend shares one remote JDBC dat
 2. The account is re-read from the database before they finish joining the next backend.
 3. The optional Velocity proxy addon can trigger targeted flush/refresh requests.
 
-This is **handoff sync**, not real-time distributed replication. Balances are not broadcast live to every backend, and simultaneous writes to the same account from multiple live servers remain unsafe.
+The default `handoff` mode assumes a single writer per account. For concurrent writes from several backends, enable [DB-authoritative mode](/docs/production#storage-choice) on every backend.
 
 ## Platform support
 
-- **Paper 1.21+** — confirmed to load (`api-version: '1.21'`; builds target Java 25).
-- **Folia 1.21+** — region-aware schedulers for player-facing replies and mutations.
+- **Paper** — tested on 1.21.11 build 133 and 26.2 build 129. See [server compatibility](/docs/installation#_1-install-dependencies).
+- **Folia** — requires a build that can load Java 25 plugins. OpenEco uses region-aware schedulers for player-facing replies and mutations.
 - **Native dialogs** — Paper/Folia 1.21.7+ with the Dialog API; older builds fall back to chat automatically.
 - **Java 25** — required runtime.
 
 ## What OpenEco does not do
 
 - Real-time balance replication across all backends.
-- Safe multi-writer access to the same account from multiple live servers.
 - Cross-server mode on SQLite or H2 (local-only backends).
 - Shared accounts between players.
 

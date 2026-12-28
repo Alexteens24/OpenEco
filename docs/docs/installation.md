@@ -7,9 +7,13 @@ This guide walks through a standard single-server install. For proxy networks, s
 ### 1. Install dependencies
 
 1. Run **Java 25** on your server.
-2. Install **Paper 1.21+** or **Folia 1.21+**.
+2. Install **Paper** or **Folia** with Java 25 plugin support.
 3. Install **Vault** or **VaultUnlocked** in `plugins/`.
 4. Install **PlaceholderAPI** if you want placeholders (optional).
+
+::: warning Server compatibility
+OpenEco 1.8.0 was tested on Paper 1.21.11 build 133 and 26.2 build 129. Paper 1.21 build 130 rejects Java 25 bytecode even when running on Java 25. Verify your exact server build and addons on a staging server before upgrading.
+:::
 
 ### 2. Install OpenEco
 
@@ -37,6 +41,15 @@ Also verify at least one Vault-dependent plugin (shop, jobs, rewards) can read a
 ::: tip Config folder name
 The Bukkit plugin id and data folder are both `openeco` (`plugins/openeco/`). `paper-plugin.yml` also exposes `provides: OpenEco` as a compatibility alias for plugins depending on `OpenEco`.
 :::
+
+## Upgrading from 1.7.0 or 1.6.1
+
+1. Stop all servers writing to the database. Back up the database, plugin folders and existing JARs together.
+2. Check Java 25 and server compatibility. Replace the core JAR and any installed addons with matching 1.8.0 versions. Keep your configuration and database in place.
+3. Start one backend in maintenance mode. OpenEco upgrades its config and schema automatically. You can upgrade directly from either version. Use `/openecomigrate` only when importing data or changing storage.
+4. Verify balances in each currency, frozen accounts, history and a test payment. Restart and check persistence before reopening the network.
+
+If you need to roll back, stop writes, reconcile transactions made since the backup, then restore the matching database, configuration and JARs together.
 
 ## First-run configuration
 
@@ -72,13 +85,11 @@ Use network mode only when you run multiple backend servers behind a Velocity pr
 
 1. Use **MySQL, MariaDB, or PostgreSQL** — SQLite and H2 are not supported for cross-server mode.
 2. Set `cross-server.enabled: true` on **every** backend.
-3. Install the **OpenEco Proxy** JAR on Velocity.
-4. Restart the proxy and all backends after toggling cross-server mode.
-5. Test at least one server switch and one `/ecosync <player>` before production use.
+3. Choose the same `cross-server.write-mode` on all backends. The default `handoff` assumes a single writer per account and uses the Velocity addon for transfers. Choose `db-authoritative` for concurrent writes to shared accounts. This mode uses database transactions and can run without the proxy addon.
+4. Restart all backends after changing write mode. Restart Velocity if you installed or updated the proxy addon.
+5. Test a payment and a server switch before reopening. With the addon installed, also test `/ecosync <player>`.
 
-::: warning Not a distributed ledger
-Network mode flushes and refreshes accounts during player handoff. It does not broadcast balances live to every backend or protect against simultaneous writes from multiple servers.
-:::
+See the [production guide](/docs/production#storage-choice) for latency and deployment considerations.
 
 ### Typical network layout
 
