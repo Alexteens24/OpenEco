@@ -36,6 +36,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /** Two backends sharing one H2 database, as in {@link CrossServerDbAuthoritativeIntegrationTest}. */
 class CrossServerPayNotificationIntegrationTest {
@@ -79,7 +84,7 @@ class CrossServerPayNotificationIntegrationTest {
 
     @Test
     void paymentWrittenByAnotherBackendNotifiesTheRecipientOnce() {
-        serverB.startReceivedPaymentTracking(receiver);
+        track(serverB, receiver);
 
         assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("10.00")).isSuccess());
         serverB.refreshOnlineAccountsFromStorage();
@@ -92,7 +97,7 @@ class CrossServerPayNotificationIntegrationTest {
 
     @Test
     void paymentsFromAnotherBackendArriveInOrderAndEachOnce() {
-        serverB.startReceivedPaymentTracking(receiver);
+        track(serverB, receiver);
 
         assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("1.00")).isSuccess());
         assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("2.00")).isSuccess());
@@ -106,7 +111,7 @@ class CrossServerPayNotificationIntegrationTest {
 
     @Test
     void writesThatAreNotPaymentsDoNotNotify() {
-        serverB.startReceivedPaymentTracking(receiver);
+        track(serverB, receiver);
 
         assertTrue(serverA.deposit(receiver, "openeco", new BigDecimal("5.00")).transactionSuccess());
         serverB.refreshOnlineAccountsFromStorage();
@@ -116,7 +121,7 @@ class CrossServerPayNotificationIntegrationTest {
 
     @Test
     void localWritesOnTheRecipientsBackendNeverMarkItStale() {
-        serverB.startReceivedPaymentTracking(receiver);
+        track(serverB, receiver);
 
         for (int i = 0; i < 5; i++) {
             assertTrue(serverB.deposit(receiver, "openeco", BigDecimal.ONE).transactionSuccess());
@@ -131,7 +136,7 @@ class CrossServerPayNotificationIntegrationTest {
     void paymentsBeforeTheRecipientJoinedAreIgnored() {
         assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("10.00")).isSuccess());
 
-        serverB.startReceivedPaymentTracking(receiver);
+        track(serverB, receiver);
         serverB.refreshOnlineAccountsFromStorage();
 
         assertTrue(notifications.isEmpty());
@@ -139,7 +144,7 @@ class CrossServerPayNotificationIntegrationTest {
 
     @Test
     void aBalanceReadBeforeThePollDoesNotHideARemotePayment() {
-        serverB.startReceivedPaymentTracking(receiver);
+        track(serverB, receiver);
 
         assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("10.00")).isSuccess());
         // /balance reads the account from the database and brings the cached version up to date.
@@ -152,7 +157,7 @@ class CrossServerPayNotificationIntegrationTest {
 
     @Test
     void aLocalWriteThatJumpsOverARemotePaymentDoesNotHideIt() {
-        serverB.startReceivedPaymentTracking(receiver);
+        track(serverB, receiver);
 
         assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("10.00")).isSuccess());
         // A write on the recipient's own backend lands on top of a version it has not seen yet.
@@ -164,7 +169,7 @@ class CrossServerPayNotificationIntegrationTest {
 
     @Test
     void aPaymentMadeHereIsAnnouncedByTheCommandAndNeverByThePoll() {
-        serverB.startReceivedPaymentTracking(receiver);
+        track(serverB, receiver);
         // The payer pays from the recipient's own backend, as /pay does for two players on one server.
         assertEquals(0, serverB.getBalance(payer, "openeco").compareTo(new BigDecimal("1000.00")));
         var result = serverB.pay(payer, receiver, "openeco", new BigDecimal("10.00"));
@@ -182,7 +187,7 @@ class CrossServerPayNotificationIntegrationTest {
 
     @Test
     void deduplicationDoesNotDependOnWhereThePayerIsConnected() {
-        serverB.startReceivedPaymentTracking(receiver);
+        track(serverB, receiver);
         assertEquals(0, serverB.getBalance(payer, "openeco").compareTo(new BigDecimal("1000.00")));
 
         // Remote payment, and the payer joins the recipient's backend before the poll runs.
@@ -238,7 +243,7 @@ class CrossServerPayNotificationIntegrationTest {
 
     @Test
     void aFlurryOfPaymentsIsCappedPerPollButStillAdvancesTheCursor() {
-        serverB.startReceivedPaymentTracking(receiver);
+        track(serverB, receiver);
         int total = ReceivedPaymentTracker.MAX_NOTIFICATIONS_PER_POLL + 4;
 
         for (int i = 0; i < total; i++) {
@@ -254,7 +259,7 @@ class CrossServerPayNotificationIntegrationTest {
 
     @Test
     void recipientWhoLeftIsNoLongerTracked() {
-        serverB.startReceivedPaymentTracking(receiver);
+        track(serverB, receiver);
         serverB.markAccountOffline(receiver);
 
         assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("10.00")).isSuccess());
@@ -271,7 +276,7 @@ class CrossServerPayNotificationIntegrationTest {
         AccountService off = new AccountService(repo, Logger.getLogger("Off"), "off", config(false), event -> {});
         try {
             assertFalse(off.isCrossServerPayNotificationEnabled());
-            off.startReceivedPaymentTracking(receiver);
+            track(off, receiver);
             off.setReceivedPaymentSink((id, payment, name) -> notifications.add("unexpected"));
             off.refreshOnlineAccountsFromStorage();
             assertTrue(notifications.isEmpty());
@@ -292,6 +297,79 @@ class CrossServerPayNotificationIntegrationTest {
                     () -> new AccountService(repo, Logger.getLogger("Handoff"), "handoff", handoff, event -> {}));
         } finally {
             repo.close();
+        }
+    }
+
+    private static long track(AccountService server, UUID id) {
+        server.prepareReceivedPaymentTracking(id);
+        return server.completeReceivedPaymentTracking(server.beginReceivedPaymentTracking(id));
+    }
+
+    @Test
+    void aPaymentDuringJoinIsCoveredOnceByTheSummaryOrByTheLiveNotice() throws Exception {
+        // Before the pre-login read: the summary's, never announced live.
+        assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("1.00")).isSuccess());
+        serverB.prepareReceivedPaymentTracking(receiver);
+        // After the read but before the join finished: live, never in the summary.
+        assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("2.00")).isSuccess());
+        long boundary = serverB.completeReceivedPaymentTracking(serverB.beginReceivedPaymentTracking(receiver));
+        // After the join finished: live.
+        assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("3.00")).isSuccess());
+
+        assertEquals(1, serverB.countReceivedPayments(receiver, 0L, boundary));
+        assertEquals(1, serverB.getRecentReceivedPayments(receiver, 0L, 10, boundary).size());
+        serverB.refreshOnlineAccountsFromStorage();
+        assertEquals(List.of(receiver + ":2.00:PayerA", receiver + ":3.00:PayerA"), notifications);
+    }
+
+    @Test
+    void aFirstJoinDoesNotLoseAPaymentMadeBeforeTheCursorIsRead() {
+        serverB.prepareReceivedPaymentTracking(receiver);
+        assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("5.00")).isSuccess());
+        serverB.completeReceivedPaymentTracking(serverB.beginReceivedPaymentTracking(receiver));
+
+        serverB.refreshOnlineAccountsFromStorage();
+
+        assertEquals(List.of(receiver + ":5.00:PayerA"), notifications);
+    }
+
+    @Test
+    void aStaleJoinTaskDoesNotReplayAPaymentMadeWhileThePlayerWasOffline() {
+        AccountService.PaymentTrackingSession first = serverB.beginReceivedPaymentTracking(receiver);
+        serverB.markAccountOffline(receiver);
+        assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("7.00")).isSuccess());
+        serverB.markAccountOnline(receiver);
+        long boundary = track(serverB, receiver);
+
+        assertEquals(AccountService.TRACKING_SUPERSEDED, serverB.completeReceivedPaymentTracking(first));
+        assertTrue(serverA.deposit(receiver, "openeco", BigDecimal.ONE).transactionSuccess());
+        serverB.refreshOnlineAccountsFromStorage();
+
+        assertTrue(notifications.isEmpty(), "the offline payment belongs to the summary, up to " + boundary);
+    }
+
+    @Test
+    void localPayoutsDoNotAskForPaymentHistory() throws Exception {
+        JdbcAccountRepository base = new JdbcAccountRepository(
+                DatabaseDialect.H2, tempDir.toString(), "pay-notify", "openeco");
+        JdbcAccountRepository counting = spy(base);
+        AccountService local = new AccountService(counting, Logger.getLogger("Local"), "local", config(true), event -> {});
+        try {
+            local.setReceivedPaymentSink((id, payment, name) -> notifications.add("unexpected"));
+            assertEquals(0, local.getBalance(receiver, "openeco").compareTo(BigDecimal.ZERO));
+            local.markAccountOnline(receiver);
+            track(local, receiver);
+
+            for (int i = 0; i < 5; i++) {
+                assertTrue(local.deposit(receiver, "openeco", BigDecimal.ONE).transactionSuccess());
+                local.refreshOnlineAccountsFromStorage();
+            }
+
+            verify(counting, never()).loadReceivedPaymentsAfter(anyCollection(), anyLong());
+            assertTrue(notifications.isEmpty());
+        } finally {
+            local.shutdown();
+            base.close();
         }
     }
 

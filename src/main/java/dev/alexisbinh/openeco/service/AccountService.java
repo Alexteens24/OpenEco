@@ -765,6 +765,16 @@ public class AccountService {
                 playerId, 1, limit, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
     }
 
+    /** Like {@link #getRecentReceivedPayments(UUID, long, int)}, limited to transactions up to {@code maxId}. */
+    public List<TransactionEntry> getRecentReceivedPayments(UUID playerId, long sinceMs, int limit, long maxId)
+            throws SQLException {
+        return repository.getReceivedPaymentsUpTo(playerId, limit, sinceMs, maxId);
+    }
+
+    public int countReceivedPayments(UUID playerId, long sinceMs, long maxId) throws SQLException {
+        return repository.countReceivedPaymentsUpTo(playerId, sinceMs, maxId);
+    }
+
     public int countReceivedPayments(UUID playerId, long sinceMs) throws SQLException {
         return transactionHistoryService.countTransactions(
                 playerId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
@@ -1284,8 +1294,11 @@ public class AccountService {
                 }
                 synchronized (live) {
                     String oldName = live.getLastKnownName();
+                    long oldVersion = live.getVersion();
                     if (accountRegistry.refreshInPlaceIfNotStale(fresh)) {
-                        receivedPaymentTracker.markForCheck(fresh.getId());
+                        if (fresh.getVersion() > oldVersion) {
+                            receivedPaymentTracker.markForCheck(fresh.getId());
+                        }
                         if (!oldName.equals(fresh.getLastKnownName())) {
                             accountIdentityVersion.incrementAndGet();
                             lazyAccountLoader.clearMissingName(AccountRegistry.normalizeName(fresh.getLastKnownName()));
@@ -1307,10 +1320,13 @@ public class AccountService {
                 }
                 synchronized (live) {
                     String oldName = live.getLastKnownName();
+                    long oldVersion = live.getVersion();
                     if (!accountRegistry.refreshInPlaceIfNotStale(fresh)) {
                         return false;
                     }
-                    receivedPaymentTracker.markForCheck(fresh.getId());
+                    if (fresh.getVersion() > oldVersion) {
+                        receivedPaymentTracker.markForCheck(fresh.getId());
+                    }
                     if (!oldName.equals(fresh.getLastKnownName())) {
                         accountIdentityVersion.incrementAndGet();
                         lazyAccountLoader.clearMissingName(AccountRegistry.normalizeName(fresh.getLastKnownName()));
@@ -1386,15 +1402,67 @@ public class AccountService {
         return config.crossServerPayReceivedNotifications() && isDbAuthoritativeCrossServerEnabled();
     }
 
-    /** Starts the notification cursor for a player who just joined; call off the main thread. */
-    public void startReceivedPaymentTracking(UUID id) {
+    /** Returned by {@link #completeReceivedPaymentTracking} when the session is no longer current. */
+    public static final long TRACKING_SUPERSEDED = -1L;
+
+    /** Returned by {@link #completeReceivedPaymentTracking} when payments are not tracked live. */
+    public static final long TRACKING_OFF = Long.MAX_VALUE;
+
+    /** One login session of a player whose payments are tracked live. */
+    public static final class PaymentTrackingSession {
+        private final UUID accountId;
+        private final ReceivedPaymentTracker.Cursor cursor;
+
+        private PaymentTrackingSession(UUID accountId, ReceivedPaymentTracker.Cursor cursor) {
+            this.accountId = accountId;
+            this.cursor = cursor;
+        }
+    }
+
+    /**
+     * Reads the id from which live payment notifications start for a player who is about to join.
+     * Call it during the asynchronous pre-login, before the player is online.
+     */
+    public void prepareReceivedPaymentTracking(UUID id) {
         if (!isCrossServerPayNotificationEnabled()) {
             return;
         }
         try {
-            receivedPaymentTracker.start(id);
+            receivedPaymentTracker.prepare(id);
         } catch (SQLException e) {
-            log.warning("Failed to start cross-server payment notifications for " + id + ": " + e.getMessage());
+            log.warning("Failed to read the notification boundary for " + id + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * Starts the tracking session of a player who just joined. Does no I/O, so it may run on the
+     * main thread; returns {@code null} when live notifications are off.
+     */
+    public @Nullable PaymentTrackingSession beginReceivedPaymentTracking(UUID id) {
+        if (!isCrossServerPayNotificationEnabled()) {
+            return null;
+        }
+        return new PaymentTrackingSession(id, receivedPaymentTracker.begin(id));
+    }
+
+    /**
+     * Finishes the start of a session; call off the main thread. Payments with an id above the
+     * returned value are announced live, so the offline summary must stop at it.
+     *
+     * @return the boundary id, {@link #TRACKING_OFF} when payments are not tracked live, or
+     *         {@link #TRACKING_SUPERSEDED} when the player left or reconnected meanwhile
+     */
+    public long completeReceivedPaymentTracking(@Nullable PaymentTrackingSession session) {
+        if (session == null) {
+            return TRACKING_OFF;
+        }
+        try {
+            return receivedPaymentTracker.complete(session.accountId, session.cursor);
+        } catch (SQLException e) {
+            log.warning("Failed to start cross-server payment notifications for " + session.accountId
+                    + ": " + e.getMessage());
+            receivedPaymentTracker.stopSession(session.accountId, session.cursor);
+            return TRACKING_OFF;
         }
     }
 

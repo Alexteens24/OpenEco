@@ -60,15 +60,20 @@ class ReceivedPaymentTrackerTest {
         payer = UUID.randomUUID();
     }
 
+    private void startNow(UUID id) throws Exception {
+        tracker.prepare(id);
+        tracker.complete(id, tracker.begin(id));
+    }
+
     private ReceivedPayment payment(long id, long timestamp) {
         return new ReceivedPayment(id, recipient, payer, BigDecimal.TEN, "openeco", timestamp);
     }
 
     @Test
     void aRecipientWhoLeavesWhileThePollRunsDoesNotBreakIt() throws Exception {
-        tracker.start(recipient);
+        startNow(recipient);
         UUID other = UUID.randomUUID();
-        tracker.start(other);
+        startNow(other);
         when(repository.loadReceivedPaymentsAfter(anyCollection(), anyLong())).thenAnswer(call -> {
             tracker.stop(recipient); // disconnects after the poll picked its players, before rows are read
             return List.of(payment(101, 1L),
@@ -82,13 +87,13 @@ class ReceivedPaymentTrackerTest {
 
     @Test
     void anOldPollDoesNotTouchAPlayerWhoReconnectedMeanwhile() throws Exception {
-        tracker.start(recipient);
+        startNow(recipient);
         AtomicReference<Collection<UUID>> asked = new AtomicReference<>();
         when(repository.loadReceivedPaymentsAfter(anyCollection(), anyLong())).thenAnswer(call -> {
             asked.set(call.getArgument(0));
             tracker.stop(recipient);
             maxId.set(500L);
-            tracker.start(recipient); // a new session with a newer cursor
+            startNow(recipient); // a new session with a newer cursor
             return List.of(payment(101, 1L));
         });
 
@@ -104,7 +109,7 @@ class ReceivedPaymentTrackerTest {
 
     @Test
     void theIdDecidesEvenWhenTheRowsClockIsFarBehind() throws Exception {
-        tracker.start(recipient);
+        startNow(recipient);
         // A backend whose clock is hours behind wrote this row: its timestamp is meaningless here.
         when(repository.loadReceivedPaymentsAfter(anyCollection(), anyLong()))
                 .thenReturn(List.of(payment(101, 1L)));
@@ -116,7 +121,7 @@ class ReceivedPaymentTrackerTest {
 
     @Test
     void aFailedQueryIsRetriedOnTheNextPoll() throws Exception {
-        tracker.start(recipient);
+        startNow(recipient);
         when(repository.loadReceivedPaymentsAfter(anyCollection(), anyLong()))
                 .thenThrow(new SQLException("down"))
                 .thenReturn(List.of(payment(101, 1L)));
@@ -130,7 +135,7 @@ class ReceivedPaymentTrackerTest {
 
     @Test
     void aPlayerFlaggedAfterACacheRefreshIsCheckedEvenWhenNotStale() throws Exception {
-        tracker.start(recipient);
+        startNow(recipient);
         when(repository.loadReceivedPaymentsAfter(anyCollection(), anyLong()))
                 .thenReturn(List.of(payment(101, 1L)));
 
@@ -142,7 +147,7 @@ class ReceivedPaymentTrackerTest {
 
     @Test
     void claimsAreExactlyOnceInEitherOrder() throws Exception {
-        tracker.start(recipient);
+        startNow(recipient);
 
         // The command claims first: the poll then only moves the cursor.
         assertTrue(tracker.claimLocal(recipient, 101));
@@ -159,5 +164,76 @@ class ReceivedPaymentTrackerTest {
         // Untracked players and unknown ids are the command's to announce.
         assertTrue(tracker.claimLocal(UUID.randomUUID(), 103));
         assertTrue(tracker.claimLocal(recipient, 0));
+    }
+
+    @Test
+    void theBoundaryReadBeforeLoginIsWhereTheSessionStarts() throws Exception {
+        tracker.prepare(recipient);
+        maxId.set(200L); // payments committed between the pre-login read and the join
+        ReceivedPaymentTracker.Cursor session = tracker.begin(recipient);
+
+        assertEquals(100L, tracker.complete(recipient, session));
+        when(repository.loadReceivedPaymentsAfter(anyCollection(), anyLong()))
+                .thenReturn(List.of(payment(150, 1L)));
+        tracker.onPoll(List.of(recipient), sink);
+        assertEquals(List.of(150L), announced, "a payment after the boundary is announced live, once");
+    }
+
+    @Test
+    void anOlderSessionCannotInitializeOrOverwriteANewerOne() throws Exception {
+        ReceivedPaymentTracker.Cursor first = tracker.begin(recipient); // no boundary: start unread
+        tracker.stop(recipient);
+        maxId.set(300L); // a payment made while the player was offline
+        tracker.prepare(recipient);
+        ReceivedPaymentTracker.Cursor second = tracker.begin(recipient);
+        maxId.set(400L);
+
+        assertEquals(-1L, tracker.complete(recipient, first), "the old join task has nothing to do");
+        assertEquals(300L, tracker.complete(recipient, second));
+        // The new session starts from its own boundary, so the offline payment is not replayed.
+        when(repository.loadReceivedPaymentsAfter(anyCollection(), anyLong()))
+                .thenReturn(List.of(payment(300, 1L)));
+        tracker.onPoll(List.of(recipient), sink);
+        assertTrue(announced.isEmpty());
+    }
+
+    @Test
+    void aSessionWithoutAStartingPointIsNotPolledAndIsInitializedByCompletion() throws Exception {
+        ReceivedPaymentTracker.Cursor session = tracker.begin(recipient);
+        tracker.onPoll(List.of(recipient), sink);
+        org.mockito.Mockito.verify(repository, org.mockito.Mockito.never())
+                .loadReceivedPaymentsAfter(anyCollection(), anyLong());
+
+        assertEquals(100L, tracker.complete(recipient, session));
+    }
+
+    @Test
+    void completionAfterTrackingWasTurnedOffChangesNothing() throws Exception {
+        ReceivedPaymentTracker.Cursor session = tracker.begin(recipient);
+        tracker.stopAll();
+
+        assertEquals(-1L, tracker.complete(recipient, session));
+        assertFalse(tracker.isTracking(recipient));
+    }
+
+    @Test
+    void manyLocalClaimsAreReconciledInsteadOfEvicted() throws Exception {
+        startNow(recipient);
+        int total = ReceivedPaymentTracker.RECONCILE_AT_LOCAL_CLAIMS * 4 + 1;
+        for (int i = 1; i <= total; i++) {
+            assertTrue(tracker.claimLocal(recipient, 100 + i));
+        }
+        List<ReceivedPayment> rows = new ArrayList<>();
+        for (int i = 1; i <= total; i++) {
+            rows.add(payment(100 + i, 1L));
+        }
+        rows.add(payment(100 + total + 1, 1L)); // an unrelated remote payment
+        when(repository.loadReceivedPaymentsAfter(anyCollection(), anyLong())).thenReturn(rows);
+
+        // Nobody is stale: the claims alone make the poll read the history and clear them.
+        tracker.onPoll(List.of(), sink);
+
+        assertEquals(List.of(100L + total + 1), announced,
+                "only the remote payment is announced; every local one was claimed by /pay");
     }
 }

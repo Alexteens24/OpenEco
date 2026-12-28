@@ -54,11 +54,23 @@ final class ReceivedPaymentTracker {
     /** Upper bound of individual notifications per player and poll; the rest only advance the cursor. */
     static final int MAX_NOTIFICATIONS_PER_POLL = 10;
 
-    /** Locally announced payments remembered per player until the cursor passes them. */
-    static final int MAX_LOCAL_CLAIMS = 256;
+    /**
+     * Locally announced payments remembered per player until the cursor passes them. Reaching
+     * {@link #RECONCILE_AT_LOCAL_CLAIMS} schedules a lookup that clears them, so this hard cap is only
+     * a safety net: evicting a claim would announce that payment a second time.
+     */
+    static final int MAX_LOCAL_CLAIMS = 4096;
+
+    /** Local claims of one player that make the next poll read the history to clear them. */
+    static final int RECONCILE_AT_LOCAL_CLAIMS = 64;
+
+    /** Boundaries read before login that never reached a join; bounds the memory of aborted logins. */
+    private static final int MAX_PENDING_BOUNDARIES = 4096;
 
     /** One tracking session of one player. A reconnect creates a new instance. */
-    private static final class Cursor {
+    static final class Cursor {
+        private static final long UNINITIALIZED = -1L;
+
         private long id;
         /** Ids announced by {@code /pay} on this backend that the cursor has not passed yet. */
         private final TreeSet<Long> announcedLocally = new TreeSet<>();
@@ -67,8 +79,30 @@ final class ReceivedPaymentTracker {
             this.id = id;
         }
 
+        /** A cursor for a session whose starting point is still being read. */
+        Cursor() {
+            this(UNINITIALIZED);
+        }
+
         synchronized long id() {
             return id;
+        }
+
+        synchronized boolean ready() {
+            return id != UNINITIALIZED;
+        }
+
+        /** Sets the starting point once; later calls and calls on a ready cursor change nothing. */
+        synchronized void initialize(long startId) {
+            if (id != UNINITIALIZED) {
+                return;
+            }
+            id = startId;
+            announcedLocally.headSet(id, true).clear();
+        }
+
+        synchronized int localClaims() {
+            return announcedLocally.size();
         }
 
         /** Marks a payment as announced here. False when the cursor already handled it. */
@@ -104,14 +138,52 @@ final class ReceivedPaymentTracker {
     private final Map<UUID, Cursor> cursors = new ConcurrentHashMap<>();
     /** Players to check on the next poll: a failed query, or a refresh that may have hidden a payment. */
     private final Set<UUID> recheck = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, Long> boundaries = new ConcurrentHashMap<>();
 
     ReceivedPaymentTracker(AccountRepository repository, Logger log) {
         this.repository = repository;
         this.log = log;
     }
 
-    void start(UUID accountId) throws SQLException {
-        cursors.put(accountId, new Cursor(repository.loadMaxTransactionId()));
+    /**
+     * Reads the id from which live notifications will start for this player's next session. Called
+     * before the player is online, so every payment that commits after it is delivered live and
+     * every earlier one belongs to the offline summary.
+     */
+    void prepare(UUID accountId) throws SQLException {
+        long boundary = repository.loadMaxTransactionId();
+        if (boundaries.size() >= MAX_PENDING_BOUNDARIES) {
+            boundaries.clear();
+        }
+        boundaries.put(accountId, boundary);
+    }
+
+    /**
+     * Starts the tracking session of a player who just joined; replaces any earlier session. Does
+     * no I/O: the cursor starts at the boundary read by {@link #prepare} or, without one, stays
+     * unready until {@link #complete}.
+     */
+    Cursor begin(UUID accountId) {
+        Long boundary = boundaries.remove(accountId);
+        Cursor cursor = boundary != null ? new Cursor(boundary) : new Cursor();
+        cursors.put(accountId, cursor);
+        return cursor;
+    }
+
+    /**
+     * Makes sure the session has a starting point.
+     *
+     * @return the id from which live notifications start, or -1 when the session is no longer the
+     *         current one (the player left, reconnected, or tracking was turned off)
+     */
+    long complete(UUID accountId, Cursor session) throws SQLException {
+        if (cursors.get(accountId) != session) {
+            return -1L;
+        }
+        if (!session.ready()) {
+            session.initialize(repository.loadMaxTransactionId());
+        }
+        return cursors.get(accountId) == session ? session.id() : -1L;
     }
 
     /** Starts tracking every listed player that is not tracked yet, with a single query. */
@@ -131,11 +203,18 @@ final class ReceivedPaymentTracker {
 
     void stop(UUID accountId) {
         cursors.remove(accountId);
+        boundaries.remove(accountId);
         recheck.remove(accountId);
+    }
+
+    /** Drops the session only if it is still the current one. */
+    void stopSession(UUID accountId, Cursor session) {
+        cursors.remove(accountId, session);
     }
 
     void stopAll() {
         cursors.clear();
+        boundaries.clear();
         recheck.clear();
     }
 
@@ -164,7 +243,11 @@ final class ReceivedPaymentTracker {
         if (cursor == null || transactionId <= 0L) {
             return true;
         }
-        return cursor.claimLocal(transactionId);
+        boolean claimed = cursor.claimLocal(transactionId);
+        if (claimed && cursor.localClaims() >= RECONCILE_AT_LOCAL_CLAIMS) {
+            recheck.add(recipientId);
+        }
+        return claimed;
     }
 
     /**
@@ -178,11 +261,11 @@ final class ReceivedPaymentTracker {
         Map<UUID, Cursor> checked = new LinkedHashMap<>();
         for (UUID id : stale) {
             Cursor cursor = cursors.get(id);
-            if (cursor != null) checked.put(id, cursor);
+            if (cursor != null && cursor.ready()) checked.put(id, cursor);
         }
         for (UUID id : List.copyOf(recheck)) {
             Cursor cursor = cursors.get(id);
-            if (cursor != null) {
+            if (cursor != null && cursor.ready()) {
                 checked.put(id, cursor);
             } else {
                 recheck.remove(id);

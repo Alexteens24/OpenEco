@@ -2142,6 +2142,44 @@ public class JdbcAccountRepository implements AccountRepository {
         }
     }
 
+    @Override
+    public List<TransactionEntry> getReceivedPaymentsUpTo(UUID targetId, int limit, long sinceMs, long maxId)
+            throws SQLException {
+        String sql = buildFilteredSql(
+                "SELECT type,counterpart_id,target_id,amount,balance_before,balance_after,ts,source,note,currency_id "
+                + "FROM transactions", targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null)
+            + " AND id<=? ORDER BY ts DESC, amount DESC, balance_after DESC, balance_before DESC, type DESC,"
+            + " COALESCE(counterpart_id, '') DESC, COALESCE(source, '') DESC, COALESCE(note, '') DESC"
+            + " LIMIT ?";
+        List<TransactionEntry> result = new ArrayList<>();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            int idx = bindFilterParams(ps, targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null, 1);
+            ps.setLong(idx++, maxId);
+            ps.setInt(idx, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(mapRow(rs));
+                }
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public int countReceivedPaymentsUpTo(UUID targetId, long sinceMs, long maxId) throws SQLException {
+        String sql = buildFilteredSql("SELECT COUNT(*) FROM transactions",
+                targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null) + " AND id<=?";
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            int idx = bindFilterParams(ps, targetId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null, 1);
+            ps.setLong(idx, maxId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        }
+    }
+
     private static String buildFilteredSql(String select, UUID targetId,
             @Nullable TransactionType type, long fromMs, long toMs, @Nullable String currencyId) {
         StringBuilder sb = new StringBuilder(select)
