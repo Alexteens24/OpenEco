@@ -23,8 +23,3 @@ authors:
 
 depend:
   - openeco
-
-permissions:
-  openeco.migrator.admin:
-    description: Use /openecomigrate economy sources (registered by OpenEco)
-    default: op

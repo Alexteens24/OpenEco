@@ -6,6 +6,8 @@ All placeholders without a currency suffix target the **default currency** (`cur
 
 ## Player placeholders
 
+In lazy mode, balance placeholders read loaded accounts directly from memory. If an account is unloaded, the first request starts a background lookup and displays the last available value or a blank until the lookup completes. A confirmed zero balance still displays as zero.
+
 | Placeholder | Result |
 |---|---|
 | `%openeco_balance%` | Raw balance |

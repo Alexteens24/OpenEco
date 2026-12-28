@@ -49,6 +49,7 @@ class PluginDescriptorTest {
         assertEquals("openeco", descriptor.getString("name"));
         assertTrue(descriptor.getBoolean("has-open-classloader"));
         assertTrue(descriptor.getStringList("provides").contains("OpenEco"));
+        assertEquals("op", descriptor.getString("permissions.openeco.migrator.admin.default"));
     }
 
     @Test

@@ -23,11 +23,13 @@ import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.PayResult;
 import dev.alexisbinh.openeco.model.TransactionEntry;
 import dev.alexisbinh.openeco.model.TransactionType;
+import dev.alexisbinh.openeco.placeholder.OpenEcoPlaceholderExpansion;
 import dev.alexisbinh.openeco.storage.AccountRepository;
 import dev.alexisbinh.openeco.storage.DatabaseDialect;
 import dev.alexisbinh.openeco.storage.JdbcAccountRepository;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.junit.jupiter.api.Test;
@@ -62,6 +64,35 @@ class AccountServicePersistenceIntegrationTest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void lazyPlaceholdersReadLoadedBalancesImmediatelyWithoutSchedulingStorageReads() throws Exception {
+        var repository = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "placeholders");
+        var config = multiCurrencyConfig("openeco");
+        config.set("account-loading.mode", "lazy");
+        AccountService service = org.mockito.Mockito.spy(newServiceWithConfig(repository, config));
+        try {
+            UUID id = UUID.randomUUID();
+            OfflinePlayer player = org.mockito.Mockito.mock(OfflinePlayer.class);
+            org.mockito.Mockito.when(player.getUniqueId()).thenReturn(id);
+            assertTrue(service.createAccount(id, "Alice"));
+            assertTrue(service.deposit(id, new BigDecimal("120.50")).transactionSuccess());
+            var expansion = new OpenEcoPlaceholderExpansion(service, "test");
+            org.mockito.Mockito.doThrow(new AssertionError("Account is already loaded"))
+                    .when(service).supplyAsync(org.mockito.ArgumentMatchers.any());
+
+            assertEquals("120.50", expansion.onRequest(player, "balance"));
+            assertEquals(service.format(new BigDecimal("120.50")), expansion.onRequest(player, "balance_formatted"));
+            assertEquals("5", expansion.onRequest(player, "balance_gems"));
+            assertEquals(service.formatShort(new BigDecimal("5"), "gems"), expansion.onRequest(player, "balance_short_gems"));
+            assertEquals("", expansion.onRequest(player, "balance_unknown"));
+            assertTrue(service.withdraw(id, new BigDecimal("120.50")).transactionSuccess());
+            assertEquals("0.00", expansion.onRequest(player, "balance"));
+        } finally {
+            service.shutdown();
+            repository.close();
+        }
+    }
 
     @Test
     void transactionSourceIsValidatedBeforeAnyBalanceOrHistoryChange() throws Exception {

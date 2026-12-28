@@ -55,6 +55,19 @@ class OpenEcoPlaceholderExpansionTest {
     }
 
     @Test
+    void unloadedBalanceStaysBlankUntilAsyncReadCompletes() {
+        when(player.getUniqueId()).thenReturn(accountId);
+        when(service.isLazyAccountModeEnabled()).thenReturn(true);
+        CompletableFuture<String> pending = new CompletableFuture<>();
+        when(service.supplyAsync(org.mockito.ArgumentMatchers.<Supplier<String>>any())).thenReturn(pending);
+
+        assertEquals("", expansion.onRequest(player, "balance"));
+        verify(service, never()).getBalance(accountId);
+        pending.complete("120.50");
+        assertEquals("120.50", expansion.onRequest(player, "balance"));
+    }
+
+    @Test
     void balanceFormattedCurrencyPlaceholderUsesRequestedCurrency() {
         when(player.getUniqueId()).thenReturn(accountId);
         when(service.hasCurrency("gems")).thenReturn(true);

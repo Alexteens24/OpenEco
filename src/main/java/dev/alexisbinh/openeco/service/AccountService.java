@@ -546,6 +546,13 @@ public class AccountService {
 
     // ── Balance operations ───────────────────────────────────────────────────
 
+    /** Reads memory only. A missing account is distinct from a loaded balance of zero. */
+    public @Nullable BigDecimal getCachedBalance(UUID id, @Nullable String currencyId) {
+        AccountRecord record = accountRegistry.getLiveRecord(id);
+        if (record == null) return null;
+        return record.getBalance(currencyId == null ? config.currencyId() : resolveCurrencyIdOrFallback(currencyId));
+    }
+
     public BigDecimal getBalance(UUID id) {
         return getBalance(id, config.currencyId());
     }

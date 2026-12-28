@@ -26,6 +26,7 @@ import org.jetbrains.annotations.Nullable;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
@@ -53,6 +54,9 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
 
     @Override
     public @Nullable String onRequest(OfflinePlayer player, @NotNull String params) {
+        if (params.equals("balance") || params.startsWith("balance_")) {
+            return player == null ? "" : resolveBalance(player.getUniqueId(), params);
+        }
         if (!service.isLazyAccountModeEnabled() || !isStorageBacked(params)) {
             return resolveRequest(player, params);
         }
@@ -70,38 +74,42 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
                 () -> resolveRequest(player, params), service::supplyAsync);
     }
 
+    private String resolveBalance(UUID id, String params) {
+        String field;
+        if (params.equals("balance_formatted") || params.startsWith("balance_formatted_")) {
+            field = "balance_formatted";
+        } else if (params.equals("balance_short") || params.startsWith("balance_short_")) {
+            field = "balance_short";
+        } else {
+            field = "balance";
+        }
+        String currencyId = params.equals(field) ? null : params.substring(field.length() + 1);
+        if (currencyId != null && !service.hasCurrency(currencyId)) return "";
+
+        if (service.isLazyAccountModeEnabled()) {
+            BigDecimal cached = service.getCachedBalance(id, currencyId);
+            if (cached != null) return formatBalance(field, currencyId, cached);
+            // A cold lookup must not block the server thread or display a fictitious zero.
+            return snapshots.get(id + ":" + params, TimeUnit.SECONDS.toNanos(1), "",
+                    () -> loadBalance(id, field, currencyId), service::supplyAsync);
+        }
+        return loadBalance(id, field, currencyId);
+    }
+
+    private String loadBalance(UUID id, String field, @Nullable String currencyId) {
+        BigDecimal amount = currencyId == null ? service.getBalance(id) : service.getBalance(id, currencyId);
+        return formatBalance(field, currencyId, amount);
+    }
+
+    private String formatBalance(String field, @Nullable String currencyId, BigDecimal amount) {
+        return switch (field) {
+            case "balance_formatted" -> currencyId == null ? service.format(amount) : service.format(amount, currencyId);
+            case "balance_short" -> currencyId == null ? service.formatShort(amount) : service.formatShort(amount, currencyId);
+            default -> currencyId == null ? formatRaw(amount) : formatRaw(amount, currencyId);
+        };
+    }
+
     private @Nullable String resolveRequest(OfflinePlayer player, String params) {
-        // ── Player-specific placeholders ─────────────────────────────────────
-        if (params.equals("balance")) {
-            if (player == null) return "";
-            return formatRaw(service.getBalance(player.getUniqueId()));
-        }
-        if (params.equals("balance_formatted")) {
-            if (player == null) return "";
-            return service.format(service.getBalance(player.getUniqueId()));
-        }
-        if (params.startsWith("balance_formatted_")) {
-            if (player == null) return "";
-            String currencyId = params.substring("balance_formatted_".length());
-            if (!service.hasCurrency(currencyId)) return "";
-            return service.format(service.getBalance(player.getUniqueId(), currencyId), currencyId);
-        }
-        if (params.equals("balance_short")) {
-            if (player == null) return "";
-            return service.formatShort(service.getBalance(player.getUniqueId()));
-        }
-        if (params.startsWith("balance_short_")) {
-            if (player == null) return "";
-            String currencyId = params.substring("balance_short_".length());
-            if (!service.hasCurrency(currencyId)) return "";
-            return service.formatShort(service.getBalance(player.getUniqueId(), currencyId), currencyId);
-        }
-        if (params.startsWith("balance_")) {
-            if (player == null) return "";
-            String currencyId = params.substring("balance_".length());
-            if (!service.hasCurrency(currencyId)) return "";
-            return formatRaw(service.getBalance(player.getUniqueId(), currencyId), currencyId);
-        }
         if (params.equals("rank")) {
             if (player == null) return "";
             int rank = service.getRankOf(player.getUniqueId());
@@ -195,32 +203,13 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
     }
 
     private boolean isStorageBacked(String params) {
-        return params.equals("balance")
-                || params.equals("balance_formatted")
-                || params.equals("balance_short")
-                || params.startsWith("balance_")
-                || params.equals("rank")
+        return params.equals("rank")
                 || params.startsWith("rank_")
                 || params.equals("frozen")
                 || isGlobalPlaceholder(params);
     }
 
     private @Nullable String fallback(String params) {
-        if (params.equals("balance")) return "0";
-        if (params.equals("balance_formatted")) return service.format(BigDecimal.ZERO);
-        if (params.startsWith("balance_formatted_")) {
-            String currencyId = params.substring("balance_formatted_".length());
-            return service.hasCurrency(currencyId) ? service.format(BigDecimal.ZERO, currencyId) : null;
-        }
-        if (params.equals("balance_short")) return service.formatShort(BigDecimal.ZERO);
-        if (params.startsWith("balance_short_")) {
-            String currencyId = params.substring("balance_short_".length());
-            return service.hasCurrency(currencyId) ? service.formatShort(BigDecimal.ZERO, currencyId) : null;
-        }
-        if (params.startsWith("balance_")) {
-            String currencyId = params.substring("balance_".length());
-            return service.hasCurrency(currencyId) ? "0" : null;
-        }
         if (params.equals("rank") || params.startsWith("rank_")) return "";
         if (params.equals("frozen")) return "false";
         if (params.equals("total_supply") || params.equals("treasury_balance")) return "0";
