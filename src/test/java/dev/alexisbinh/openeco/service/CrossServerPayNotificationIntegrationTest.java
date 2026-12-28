@@ -138,21 +138,102 @@ class CrossServerPayNotificationIntegrationTest {
     }
 
     @Test
-    void paymentFromAPlayerOnlineOnTheSameBackendIsNotAnnouncedAgain() {
+    void aBalanceReadBeforeThePollDoesNotHideARemotePayment() {
         serverB.startReceivedPaymentTracking(receiver);
-        // Loaded like a connected player's account; only loaded accounts can be marked online.
-        assertEquals(0, serverB.getBalance(payer, "openeco").compareTo(new BigDecimal("1000.00")));
-        serverB.markAccountOnline(payer);
 
         assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("10.00")).isSuccess());
+        // /balance reads the account from the database and brings the cached version up to date.
+        serverB.refreshAccountFromStorage(receiver);
+        assertEquals(0, serverB.refreshOnlineAccountsFromStorage(),
+                "the cache is already current, so the version poll finds nothing stale");
+
+        assertEquals(List.of(receiver + ":10.00:PayerA"), notifications);
+    }
+
+    @Test
+    void aLocalWriteThatJumpsOverARemotePaymentDoesNotHideIt() {
+        serverB.startReceivedPaymentTracking(receiver);
+
+        assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("10.00")).isSuccess());
+        // A write on the recipient's own backend lands on top of a version it has not seen yet.
+        assertTrue(serverB.deposit(receiver, "openeco", BigDecimal.ONE).transactionSuccess());
         serverB.refreshOnlineAccountsFromStorage();
 
-        assertTrue(notifications.isEmpty(), "/pay already announced it on the backend both players share");
+        assertEquals(List.of(receiver + ":10.00:PayerA"), notifications);
+    }
 
+    @Test
+    void aPaymentMadeHereIsAnnouncedByTheCommandAndNeverByThePoll() {
+        serverB.startReceivedPaymentTracking(receiver);
+        // The payer pays from the recipient's own backend, as /pay does for two players on one server.
+        assertEquals(0, serverB.getBalance(payer, "openeco").compareTo(new BigDecimal("1000.00")));
+        var result = serverB.pay(payer, receiver, "openeco", new BigDecimal("10.00"));
+        assertTrue(result.isSuccess());
+        assertTrue(result.getReceivedTransactionId() > 0, "a database payment reports its history id");
+
+        assertTrue(serverB.claimPayAnnouncement(receiver, result.getReceivedTransactionId()),
+                "the command announces it");
+        // Another backend writes something, so the next poll scans the recipient.
+        assertTrue(serverA.deposit(receiver, "openeco", BigDecimal.ONE).transactionSuccess());
+        serverB.refreshOnlineAccountsFromStorage();
+
+        assertTrue(notifications.isEmpty(), "the poll must not announce what the command already did");
+    }
+
+    @Test
+    void deduplicationDoesNotDependOnWhereThePayerIsConnected() {
+        serverB.startReceivedPaymentTracking(receiver);
+        assertEquals(0, serverB.getBalance(payer, "openeco").compareTo(new BigDecimal("1000.00")));
+
+        // Remote payment, and the payer joins the recipient's backend before the poll runs.
+        var remote = serverA.pay(payer, receiver, "openeco", new BigDecimal("3.00"));
+        serverB.markAccountOnline(payer);
+        serverB.refreshOnlineAccountsFromStorage();
+        assertEquals(List.of(receiver + ":3.00:PayerA"), notifications,
+                "a remote payment must still be announced when the payer shows up here");
+        assertFalse(serverB.claimPayAnnouncement(receiver, remote.getReceivedTransactionId()),
+                "and the poll's claim closes the id for good");
+
+        // Local payment, and the payer has left again by the time a later remote write triggers a scan.
+        notifications.clear();
+        var local = serverB.pay(payer, receiver, "openeco", new BigDecimal("4.00"));
+        assertTrue(serverB.claimPayAnnouncement(receiver, local.getReceivedTransactionId()));
         serverB.markAccountOffline(payer);
-        assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("2.00")).isSuccess());
+        assertTrue(serverA.deposit(receiver, "openeco", BigDecimal.ONE).transactionSuccess());
         serverB.refreshOnlineAccountsFromStorage();
-        assertEquals(List.of(receiver + ":2.00:PayerA"), notifications);
+        assertTrue(notifications.isEmpty(), "a local payment must not be announced a second time");
+    }
+
+    @Test
+    void enablingTheSettingOnReloadTracksPlayersAlreadyOnline() throws Exception {
+        JdbcAccountRepository repo = new JdbcAccountRepository(
+                DatabaseDialect.H2, tempDir.toString(), "pay-notify", "openeco");
+        AccountService late = new AccountService(repo, Logger.getLogger("Late"), "late", config(false), event -> {});
+        late.setReceivedPaymentSink((id, payment, name) -> notifications.add(id + ":" + name));
+        try {
+            assertEquals(0, late.getBalance(receiver, "openeco").compareTo(BigDecimal.ZERO));
+            late.markAccountOnline(receiver);
+            assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("1.00")).isSuccess());
+
+            late.reloadConfig(config(true));
+            assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("2.00")).isSuccess());
+            late.refreshOnlineAccountsFromStorage();
+            assertEquals(List.of(receiver + ":PayerA"), notifications,
+                    "only the payment after the reload is announced, and the player was tracked without rejoining");
+
+            late.reloadConfig(config(false));
+            notifications.clear();
+            assertTrue(serverA.pay(payer, receiver, "openeco", new BigDecimal("3.00")).isSuccess());
+            late.refreshOnlineAccountsFromStorage();
+            assertTrue(notifications.isEmpty(), "disabling the setting drops the cursors");
+
+            late.reloadConfig(config(true));
+            late.refreshOnlineAccountsFromStorage();
+            assertTrue(notifications.isEmpty(), "payments made while it was off are not replayed");
+        } finally {
+            late.shutdown();
+            repo.close();
+        }
     }
 
     @Test

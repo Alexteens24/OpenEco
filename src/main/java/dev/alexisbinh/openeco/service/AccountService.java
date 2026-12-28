@@ -316,6 +316,7 @@ public class AccountService {
         leaderboardCache.configureCurrencies(updated.currencies().all().stream().map(CurrencyDefinition::id).toList());
         leaderboardCache.markAllDirty();
         totalSupplyCache.clear();
+        syncReceivedPaymentTracking();
     }
 
     public boolean isCrossServerEnabled() {
@@ -1210,7 +1211,6 @@ public class AccountService {
             if (isTreasuryTaxRoutingEnabled() && !candidates.contains(TREASURY_ACCOUNT_ID)) {
                 candidates.add(TREASURY_ACCOUNT_ID);
             }
-            long pollStartMs = System.currentTimeMillis();
             Map<UUID, Long> dbVersions;
             try {
                 dbVersions = repository.loadVersions(candidates);
@@ -1235,7 +1235,7 @@ public class AccountService {
                 }
             }
             if (staleIds.isEmpty()) {
-                notifyRemotePayments(candidates, staleIds, pollStartMs);
+                notifyRemotePayments(staleIds);
                 return 0;
             }
 
@@ -1255,7 +1255,7 @@ public class AccountService {
             if (updated > 0) {
                 markAllLeaderboardsDirty();
             }
-            notifyRemotePayments(candidates, staleIds, pollStartMs);
+            notifyRemotePayments(staleIds);
             return updated;
         } finally {
             onlineAccountRefreshRunning.set(false);
@@ -1285,6 +1285,7 @@ public class AccountService {
                 synchronized (live) {
                     String oldName = live.getLastKnownName();
                     if (accountRegistry.refreshInPlaceIfNotStale(fresh)) {
+                        receivedPaymentTracker.markForCheck(fresh.getId());
                         if (!oldName.equals(fresh.getLastKnownName())) {
                             accountIdentityVersion.incrementAndGet();
                             lazyAccountLoader.clearMissingName(AccountRegistry.normalizeName(fresh.getLastKnownName()));
@@ -1309,6 +1310,7 @@ public class AccountService {
                     if (!accountRegistry.refreshInPlaceIfNotStale(fresh)) {
                         return false;
                     }
+                    receivedPaymentTracker.markForCheck(fresh.getId());
                     if (!oldName.equals(fresh.getLastKnownName())) {
                         accountIdentityVersion.incrementAndGet();
                         lazyAccountLoader.clearMissingName(AccountRegistry.normalizeName(fresh.getLastKnownName()));
@@ -1390,18 +1392,47 @@ public class AccountService {
             return;
         }
         try {
-            receivedPaymentTracker.start(id, System.currentTimeMillis());
+            receivedPaymentTracker.start(id);
         } catch (SQLException e) {
             log.warning("Failed to start cross-server payment notifications for " + id + ": " + e.getMessage());
         }
     }
 
-    private void notifyRemotePayments(Collection<UUID> polled, Collection<UUID> stale, long pollStartMs) {
+    /**
+     * Claims the announcement of a payment the {@code /pay} command just wrote, by the id of its
+     * {@code PAY_RECEIVED} row. Returns false when the cross-server poll already announced it, so the
+     * command must not announce it again; true in every other case, including when the feature is off.
+     */
+    public boolean claimPayAnnouncement(UUID recipientId, long transactionId) {
+        return receivedPaymentTracker.claimLocal(recipientId, transactionId);
+    }
+
+    /**
+     * Makes the tracked players match the current configuration. Enabling the setting on a reload
+     * starts tracking the players who are already online; disabling it drops all cursors.
+     */
+    private void syncReceivedPaymentTracking() {
+        if (!isCrossServerPayNotificationEnabled()) {
+            receivedPaymentTracker.stopAll();
+            return;
+        }
+        Collection<UUID> online = accountRegistry.getOnlineAccountIds();
+        if (online.isEmpty()) {
+            return;
+        }
+        try {
+            receivedPaymentTracker.startAll(online);
+        } catch (SQLException e) {
+            log.warning("Failed to start cross-server payment notifications for online players: " + e.getMessage());
+        }
+    }
+
+    private void notifyRemotePayments(Collection<UUID> stale) {
         ReceivedPaymentSink sink = receivedPaymentSink;
         if (sink == null || !isCrossServerPayNotificationEnabled()) {
             return;
         }
-        receivedPaymentTracker.onPoll(polled, stale, accountRegistry.getOnlineAccountIds(), pollStartMs, sink);
+        receivedPaymentTracker.onPoll(stale, sink);
     }
 
     public boolean evictAccountIfClean(UUID id) {

@@ -617,8 +617,8 @@ public class JdbcAccountRepository implements AccountRepository {
     }
 
     @Override
-    public List<ReceivedPayment> loadReceivedPaymentsAfter(Collection<UUID> targetIds, long afterId,
-                                                           long sinceTimestamp) throws SQLException {
+    public List<ReceivedPayment> loadReceivedPaymentsAfter(Collection<UUID> targetIds, long afterId)
+            throws SQLException {
         if (targetIds.isEmpty()) return List.of();
         List<UUID> ids = targetIds.stream().distinct().toList();
         List<ReceivedPayment> result = new ArrayList<>();
@@ -627,12 +627,11 @@ public class JdbcAccountRepository implements AccountRepository {
                 List<UUID> batch = ids.subList(start, Math.min(ids.size(), start + 500));
                 String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
                 String sql = "SELECT id,target_id,counterpart_id,amount,currency_id,ts FROM transactions"
-                        + " WHERE type=? AND id>? AND ts>=? AND target_id IN (" + placeholders + ") ORDER BY id";
+                        + " WHERE type=? AND id>? AND target_id IN (" + placeholders + ") ORDER BY id";
                 try (PreparedStatement ps = conn.prepareStatement(sql)) {
                     int idx = 1;
                     ps.setString(idx++, TransactionType.PAY_RECEIVED.name());
                     ps.setLong(idx++, afterId);
-                    ps.setLong(idx++, sinceTimestamp);
                     for (UUID id : batch) ps.setString(idx++, id.toString());
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
@@ -1231,7 +1230,7 @@ public class JdbcAccountRepository implements AccountRepository {
             insertTransactionOnConnection(conn, new TransactionEntry(
                     TransactionType.PAY_SENT, request.toId(), request.fromId(), request.amount(),
                     fromBefore, fromAfter, now, null, null, request.currencyId()));
-            insertTransactionOnConnection(conn, new TransactionEntry(
+            long receivedTransactionId = insertTransactionOnConnection(conn, new TransactionEntry(
                     TransactionType.PAY_RECEIVED, request.fromId(), request.toId(), request.received(),
                     toBefore, toAfter, now, null, null, request.currencyId()));
 
@@ -1248,7 +1247,7 @@ public class JdbcAccountRepository implements AccountRepository {
                     treasuryCredited ? treasury.before() : null,
                     treasuryCredited ? treasury.after() : null,
                     treasuryCredited ? treasury.newVersion() : 0L,
-                    now);
+                    now, receivedTransactionId);
         });
     }
 
@@ -1652,11 +1651,12 @@ public class JdbcAccountRepository implements AccountRepository {
         }
     }
 
-    private void insertTransactionOnConnection(Connection conn, TransactionEntry entry) throws SQLException {
+    /** Inserts one history row inside the caller's transaction and returns its generated id (0 if unavailable). */
+    private long insertTransactionOnConnection(Connection conn, TransactionEntry entry) throws SQLException {
         long persistedTimestamp = resolvePersistedTimestamp(conn, entry.getTargetId(), entry.getTimestamp());
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO transactions(type,counterpart_id,target_id,amount,balance_before,balance_after,ts,source,note,currency_id) "
-                        + "VALUES(?,?,?,?,?,?,?,?,?,?)")) {
+                        + "VALUES(?,?,?,?,?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
             ps.setString(1, entry.getType().name());
             if (entry.getCounterpartId() != null) {
                 ps.setString(2, entry.getCounterpartId().toString());
@@ -1684,6 +1684,9 @@ public class JdbcAccountRepository implements AccountRepository {
                 ps.setNull(10, Types.VARCHAR);
             }
             ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                return keys.next() ? keys.getLong(1) : 0L;
+            }
         }
     }
 

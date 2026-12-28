@@ -88,6 +88,8 @@ class PayCommandConfirmTest {
 
         YamlConfiguration pluginConfig = new YamlConfiguration();
         lenient().when(plugin.getConfig()).thenReturn(pluginConfig);
+        // A real service lets the command announce unless the cross-server poll already did.
+        lenient().when(service.claimPayAnnouncement(any(), org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
 
         recorder = new RecordingDialogPresenter();
         payerId = UUID.randomUUID();

@@ -239,7 +239,7 @@ Ignore offline payments older than this many days.
 <ConfigGroup name="pay-received">
 
 <ConfigProperty name="cross-server" value="false" type="boolean">
-Also notify the recipient when the `/pay` was made on a different backend. Requires `cross-server.enabled: true` and `cross-server.write-mode: db-authoritative`, and uses the online-account version poll, so the message arrives with the next poll (see `cross-server.refresh-interval-seconds`) and does nothing while that interval is `0`. When the payer and the recipient are on the same backend, the notification is still immediate and is not repeated.
+Also notify the recipient when the `/pay` was made on a different backend. Requires `cross-server.enabled: true` and `cross-server.write-mode: db-authoritative`, and uses the online-account version poll, so the message arrives with the next poll (see `cross-server.refresh-interval-seconds`) and does nothing while that interval is `0`. When the payer and the recipient are on the same backend, the notification is still immediate and is not repeated. Changing this setting with `/eco reload` takes effect for players who are already online.
 </ConfigProperty>
 
 <ConfigGroup name="sound">

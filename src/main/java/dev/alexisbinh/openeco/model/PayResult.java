@@ -28,9 +28,17 @@ public final class PayResult {
     private final BigDecimal tax;
     private final BigDecimal minimumAmount;
     private final long cooldownRemainingMs;
+    private final long receivedTransactionId;
 
     private PayResult(Status status, BigDecimal sent, BigDecimal received,
                       BigDecimal tax, BigDecimal minimumAmount, long cooldownRemainingMs) {
+        this(status, sent, received, tax, minimumAmount, cooldownRemainingMs, 0L);
+    }
+
+    private PayResult(Status status, BigDecimal sent, BigDecimal received,
+                      BigDecimal tax, BigDecimal minimumAmount, long cooldownRemainingMs,
+                      long receivedTransactionId) {
+        this.receivedTransactionId = receivedTransactionId;
         this.status = status;
         this.sent = sent;
         this.received = received;
@@ -41,6 +49,15 @@ public final class PayResult {
 
     public static PayResult success(BigDecimal sent, BigDecimal received, BigDecimal tax) {
         return new PayResult(Status.SUCCESS, sent, received, tax, null, 0);
+    }
+
+    /**
+     * @param receivedTransactionId history id of the recipient's {@code PAY_RECEIVED} row, or 0 when
+     *                              the payment was not written through the database
+     */
+    public static PayResult success(BigDecimal sent, BigDecimal received, BigDecimal tax,
+                                    long receivedTransactionId) {
+        return new PayResult(Status.SUCCESS, sent, received, tax, null, 0, receivedTransactionId);
     }
 
     public static PayResult unknownCurrency() {
@@ -94,4 +111,6 @@ public final class PayResult {
     public BigDecimal getTax()              { return tax; }
     public BigDecimal getMinimumAmount()    { return minimumAmount; }
     public long getCooldownRemainingMs()    { return cooldownRemainingMs; }
+    /** History id of the recipient's {@code PAY_RECEIVED} row, or 0 when unknown. */
+    public long getReceivedTransactionId()  { return receivedTransactionId; }
 }

@@ -175,7 +175,8 @@ public class PayCommand implements TabExecutor {
         dispatchPlayerReply(payer, () -> sendPaymentResult(payer, target, currencyId, result));
         if (result.isSuccess()) {
             Player onlineTarget = payer.getServer().getPlayer(target.getId());
-            if (onlineTarget != null) {
+            // Claim by transaction id: false means the cross-server poll already announced this payment.
+            if (onlineTarget != null && service.claimPayAnnouncement(target.getId(), result.getReceivedTransactionId())) {
                 dispatchPlayerReply(onlineTarget, () -> {
                     messages.send(onlineTarget, "pay-received",
                             Placeholder.unparsed("amount", service.format(result.getReceived(), currencyId)),

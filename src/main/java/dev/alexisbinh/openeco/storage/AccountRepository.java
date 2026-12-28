@@ -86,12 +86,12 @@ public interface AccountRepository extends TransactionRepository {
     }
 
     /**
-     * Loads {@code PAY_RECEIVED} rows for the given recipients with {@code id > afterId} and
-     * {@code ts >= sinceTimestamp}, ordered by id. The timestamp bound exists only so the query can
-     * use the {@code (target_id, ts)} index; the id is what decides whether a row is new.
+     * Loads {@code PAY_RECEIVED} rows for the given recipients with {@code id > afterId}, ordered by
+     * id. The id alone decides whether a row is new: timestamps come from each backend's own clock
+     * and are not comparable between backends.
      */
-    default List<ReceivedPayment> loadReceivedPaymentsAfter(Collection<UUID> targetIds, long afterId,
-                                                            long sinceTimestamp) throws SQLException {
+    default List<ReceivedPayment> loadReceivedPaymentsAfter(Collection<UUID> targetIds, long afterId)
+            throws SQLException {
         return List.of();
     }
 
