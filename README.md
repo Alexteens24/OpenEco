@@ -20,7 +20,7 @@ Account state lives in memory for fast reads and writes. JDBC persistence handle
 - Multi-currency definitions with per-currency decimals, starting balances, and max caps
 - Vault v1 and VaultUnlocked v2 providers, plus an optional PlaceholderAPI expansion
 - Transaction history with optional retention pruning
-- Pay controls: cooldown, tax burned or routed to a treasury account, confirmation threshold, minimum amount
+- Per-currency payment controls for limits, confirmation, cooldown and tax routing
 - Offline payment summaries when players return
 - Account administration: freeze, unfreeze, rename, delete, reset
 - Lazy account loading for large account sets
@@ -54,6 +54,7 @@ For network mode and full setup details, see the [Installation guide](https://al
 | `/pay <player> <amount> [currency]` | Send money to another player |
 | `/paytoggle [on\|off]` | Allow or block incoming player payments |
 | `/history [self\|player] [page] [currency]` | Transaction history |
+| `/eco config check` | Validate configuration and list changes requiring a restart |
 | `/eco <give\|take\|set\|reset\|delete\|freeze\|unfreeze\|rename\|info\|supply\|reload>` | Admin tools for balances and accounts |
 | `/openecomigrate <source>` | Import from another economy plugin or migrate storage |
 

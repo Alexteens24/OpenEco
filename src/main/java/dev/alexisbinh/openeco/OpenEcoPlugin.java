@@ -53,7 +53,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
+import java.util.EnumMap;
 import java.util.concurrent.TimeUnit;
 
 public class OpenEcoPlugin extends JavaPlugin {
@@ -65,18 +65,34 @@ public class OpenEcoPlugin extends JavaPlugin {
     private Messages messages;
     private UiRouter uiRouter;
     private OpenEcoApi api;
-    private ScheduledTask autoSaveTask;
-    private ScheduledTask historyPruneTask;
-    private ScheduledTask leaderboardRefreshTask;
-    private ScheduledTask onlineAccountRefreshTask;
-    private ScheduledTask accountCacheMaintenanceTask;
+    private enum Job { SAVE, TOP, CACHE, ONLINE, PRUNE }
+    private volatile Map<Job, ScheduledTask> tasks = Map.of();
     private BukkitContext fastStatsContext;
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
-        migrateConfig();
-        reloadConfig();
+        ConfigReview initial = inspectConfig();
+        initial.warnings.forEach(getLogger()::warning);
+        if (!initial.errors.isEmpty()) {
+            initial.errors.forEach(getLogger()::severe);
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+        if (initial.migrated) {
+            try {
+                var file = new File(getDataFolder(), "config.yml").toPath();
+                var temp = java.nio.file.Files.createTempFile(file.getParent(), "config-", ".tmp");
+                initial.candidate.save(temp.toFile());
+                java.nio.file.Files.move(temp, file, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException e) {
+                getLogger().severe("Could not save migrated config.yml");
+                getServer().getPluginManager().disablePlugin(this);
+                return;
+            }
+        }
+        activeConfig = initial.candidate;
 
         // ── Storage ──────────────────────────────────────────────────────────
         String dialectStr = getConfig().getString("storage.type", "sqlite");
@@ -135,7 +151,6 @@ public class OpenEcoPlugin extends JavaPlugin {
 
         // ── Service ───────────────────────────────────────────────────────────
         try {
-            validatePluginRuntimeConfig();
             service = new AccountService(repository, this, getConfig());
             service.loadAll();
             service.ensureTreasuryAccount();
@@ -187,20 +202,7 @@ public class OpenEcoPlugin extends JavaPlugin {
             getLogger().info("PlaceholderAPI expansion registered.");
         }
 
-        // ── Auto-save scheduler ───────────────────────────────────────────────
-        restartAutoSaveTask();
-
-        // ── Leaderboard refresh scheduler ────────────────────────────────────
-        restartLeaderboardRefreshTask();
-
-        // ── Lazy account cache maintenance ─────────────────────────────────
-        restartAccountCacheMaintenanceTask();
-
-        // ── Cross-server online account version polling (db-authoritative) ────
-        restartOnlineAccountRefreshTask();
-
-        // ── History prune scheduler ───────────────────────────────────────────
-        restartPruneTask();
+        tasks = prepareTasks(null, activeConfig);
 
         // ── bStats (optional) ────────────────────────────────────────────────
         try {
@@ -238,30 +240,58 @@ public class OpenEcoPlugin extends JavaPlugin {
                         getPluginMeta().getName(), commands, getLogger()));
     }
 
+    private volatile YamlConfiguration activeConfig;
+
+    @Override
+    public org.bukkit.configuration.file.FileConfiguration getConfig() {
+        return activeConfig == null ? super.getConfig() : activeConfig;
+    }
+
+    private ConfigReview inspectConfig() {
+        try (InputStream stream = getResource("config.yml")) {
+            YamlConfiguration defaults = new YamlConfiguration();
+            defaults.load(new InputStreamReader(java.util.Objects.requireNonNull(stream), StandardCharsets.UTF_8));
+            return ConfigReview.read(new File(getDataFolder(), "config.yml"), defaults, activeConfig);
+        } catch (Exception e) {
+            ConfigReview failure = new ConfigReview();
+            failure.errors.add("Cannot prepare config.yml (" + e.getClass().getSimpleName() + ")");
+            return failure;
+        }
+    }
+
     public boolean reloadSettings() {
-        migrateConfig();
-        reloadConfig();
+        return reviewSettings(true, getLogger()::info);
+    }
+
+    public synchronized boolean reviewSettings(boolean apply, java.util.function.Consumer<String> report) {
+        ConfigReview review = inspectConfig();
+        review.warnings.forEach(report);
+        review.restart.forEach(path -> report.accept("Restart required: " + path));
+        review.errors.forEach(report);
+        if (!apply || !review.errors.isEmpty()) return review.errors.isEmpty();
+        var next = review.candidate;
+        var old = activeConfig;
+        if (old.saveToString().equals(next.saveToString())) return true;
+        Map<Job, ScheduledTask> prepared;
         try {
-            validatePluginRuntimeConfig();
-            if (service != null) {
-                service.reloadConfig(getConfig());
-                service.ensureTreasuryAccount();
-            }
-        } catch (IllegalArgumentException e) {
-            getLogger().warning("Config reload rejected: " + e.getMessage());
+            prepared = prepareTasks(old, next);
+        } catch (RuntimeException failure) {
+            report.accept("Could not prepare background tasks. Keeping current settings.");
             return false;
         }
-        if (messages != null) {
-            messages.reload(getConfig());
+        var previous = tasks;
+        try {
+            service.reloadConfig(next);
+            activeConfig = next;
+            messages.reload(next);
+            uiRouter.reload(next);
+            tasks = prepared;
+        } finally {
+            cancelReplaced(prepared, tasks);
         }
-        if (uiRouter != null) {
-            uiRouter.reload(getConfig());
-        }
-        restartAutoSaveTask();
-        restartLeaderboardRefreshTask();
-        restartAccountCacheMaintenanceTask();
-        restartOnlineAccountRefreshTask();
-        restartPruneTask();
+        cancelReplaced(previous, tasks);
+        if (service.isTreasuryTaxRoutingEnabled() && !service.ensureTreasuryAccount())
+            report.accept("Settings applied, but the treasury is unavailable. Check the server log.");
         return true;
     }
 
@@ -281,126 +311,51 @@ public class OpenEcoPlugin extends JavaPlugin {
         return configured == null || configured.isBlank() ? "openeco" : configured.trim();
     }
 
-    private void migrateConfig() {
-        File configFile = new File(getDataFolder(), "config.yml");
-        YamlConfiguration currentConfig = YamlConfiguration.loadConfiguration(configFile);
-        try (InputStream defaultConfigStream = getResource("config.yml")) {
-            if (defaultConfigStream == null) {
-                getLogger().warning("Could not load bundled config.yml for migration; skipping config migration.");
-                return;
+    private Map<Job, ScheduledTask> prepareTasks(YamlConfiguration old, YamlConfiguration next) {
+        var pending = new EnumMap<Job, ScheduledTask>(Job.class);
+        pending.putAll(tasks);
+        try {
+            for (Job job : Job.values()) {
+                long setting = interval(job, next);
+                if (old != null && interval(job, old) == setting) continue;
+                pending.remove(job);
+                if (setting <= 0) continue;
+                long delay = job == Job.PRUNE ? 1 : setting;
+                long period = job == Job.PRUNE ? 86_400 : setting;
+                pending.put(job, getServer().getAsyncScheduler().runAtFixedRate(this, task -> {
+                    if (tasks.get(job) != task) return;
+                    switch (job) {
+                        case SAVE -> service.flushDirty();
+                        case TOP -> service.refreshLeaderboards();
+                        case PRUNE -> service.pruneHistory();
+                        case CACHE -> service.maintainAccountCache();
+                        case ONLINE -> service.refreshOnlineAccountsFromStorage();
+                    }
+                }, delay, period, TimeUnit.SECONDS));
             }
-
-            YamlConfiguration defaultConfig = YamlConfiguration.loadConfiguration(
-                    new InputStreamReader(defaultConfigStream, StandardCharsets.UTF_8));
-
-            Set<String> before = ConfigMigrator.keyPaths(currentConfig);
-            ConfigMigrator.rewrite(currentConfig, defaultConfig);
-
-            // The migrator works in place and only ever adds keys, so a key-set difference means
-            // an upgrade introduced settings this file was missing. Comparing serialised text
-            // instead would fire on cosmetic value changes such as 0.00 becoming 0.0 and rewrite
-            // the file, discarding the licence header and the operator's own comments.
-            if (!ConfigMigrator.keyPaths(currentConfig).equals(before)) {
-                currentConfig.save(configFile);
-                getLogger().info("Migrated OpenEco config to the latest schema.");
-            }
-        } catch (IOException e) {
-            getLogger().warning("Failed to migrate config.yml: " + e.getMessage());
+            return Map.copyOf(pending);
+        } catch (RuntimeException error) {
+            cancelReplaced(pending, tasks);
+            throw error;
         }
     }
 
-    private void restartAutoSaveTask() {
-        if (autoSaveTask != null) {
-            autoSaveTask.cancel();
-        }
-
-        long intervalSec = getConfig().getLong("persistence.autosave-interval-seconds", 30);
-        autoSaveTask = getServer().getAsyncScheduler().runAtFixedRate(
-                this,
-                task -> service.flushDirty(),
-                intervalSec,
-                intervalSec,
-                TimeUnit.SECONDS);
+    private long interval(Job job, YamlConfiguration settings) {
+        return switch (job) {
+            case SAVE -> settings.getLong("persistence.autosave-interval-seconds", 30);
+            case TOP -> settings.getLong("baltop.refresh-interval-seconds", 30);
+            case PRUNE -> settings.getInt("history.retention-days", -1);
+            case CACHE -> service.isLazyAccountModeEnabled() ? service.getAccountCacheMaintenanceIntervalSeconds() : 0;
+            case ONLINE -> service.isDbAuthoritativeCrossServerEnabled()
+                    ? settings.getInt("cross-server.refresh-interval-seconds", 2) : 0;
+        };
     }
 
-    private void validatePluginRuntimeConfig() {
-        long autosaveInterval = getConfig().getLong("persistence.autosave-interval-seconds", 30);
-        if (autosaveInterval <= 0) {
-            throw new IllegalArgumentException(
-                    "persistence.autosave-interval-seconds must be greater than 0");
-        }
-        String rawWriteMode = getConfig().getString("cross-server.write-mode", "handoff");
-        if (rawWriteMode != null && rawWriteMode.trim().equalsIgnoreCase("db-authoritative")) {
-            if (!getConfig().getBoolean("cross-server.enabled", false)) {
-                throw new IllegalArgumentException(
-                        "cross-server.write-mode=db-authoritative requires cross-server.enabled=true");
-            }
-            if (repository instanceof JdbcAccountRepository jdbc && jdbc.dialect().isLocal()) {
-                throw new IllegalArgumentException(
-                        "cross-server.write-mode=db-authoritative requires a remote database backend (mysql, mariadb, or postgresql)");
-            }
-        }
-    }
-
-    private void restartPruneTask() {
-        if (historyPruneTask != null) {
-            historyPruneTask.cancel();
-            historyPruneTask = null;
-        }
-        int retentionDays = getConfig().getInt("history.retention-days", -1);
-        if (retentionDays > 0) {
-            // Run once shortly after enable/reload, then every 24 h.
-            historyPruneTask = getServer().getAsyncScheduler().runAtFixedRate(
-                    this,
-                    task -> service.pruneHistory(),
-                    1,
-                    86_400,
-                    TimeUnit.SECONDS);
-        }
-    }
-
-    private void restartLeaderboardRefreshTask() {
-        if (leaderboardRefreshTask != null) {
-            leaderboardRefreshTask.cancel();
-        }
-        long intervalSeconds = Math.max(1L, service.getBalTopCacheTtlMs() / 1000L);
-        leaderboardRefreshTask = getServer().getAsyncScheduler().runAtFixedRate(
-                this,
-                task -> service.refreshLeaderboards(),
-                intervalSeconds,
-                intervalSeconds,
-                TimeUnit.SECONDS);
-    }
-
-    private void restartAccountCacheMaintenanceTask() {
-        if (accountCacheMaintenanceTask != null) {
-            accountCacheMaintenanceTask.cancel();
-            accountCacheMaintenanceTask = null;
-        }
-        if (!service.isLazyAccountModeEnabled()) return;
-        long intervalSeconds = service.getAccountCacheMaintenanceIntervalSeconds();
-        accountCacheMaintenanceTask = getServer().getAsyncScheduler().runAtFixedRate(
-                this,
-                task -> service.maintainAccountCache(),
-                intervalSeconds,
-                intervalSeconds,
-                TimeUnit.SECONDS);
-    }
-
-    private void restartOnlineAccountRefreshTask() {
-        if (onlineAccountRefreshTask != null) {
-            onlineAccountRefreshTask.cancel();
-            onlineAccountRefreshTask = null;
-        }
-        if (!service.isDbAuthoritativeCrossServerEnabled()) return;
-        int intervalSeconds = service.getCrossServerRefreshIntervalSeconds();
-        if (intervalSeconds <= 0) return;
-        onlineAccountRefreshTask = getServer().getAsyncScheduler().runAtFixedRate(
-                this,
-                task -> service.refreshOnlineAccountsFromStorage(),
-                intervalSeconds,
-                intervalSeconds,
-                TimeUnit.SECONDS);
+    private static void cancelReplaced(Map<Job, ScheduledTask> before,
+                                       Map<Job, ScheduledTask> after) {
+        before.forEach((job, task) -> {
+            if (after.get(job) != task) task.cancel();
+        });
     }
 
     private void startFastStats(DatabaseDialect dialect) {
@@ -481,21 +436,8 @@ public class OpenEcoPlugin extends JavaPlugin {
     @Override
     public void onDisable() {
         shutdownFastStats();
-        if (autoSaveTask != null) {
-            autoSaveTask.cancel();
-        }
-        if (historyPruneTask != null) {
-            historyPruneTask.cancel();
-        }
-        if (leaderboardRefreshTask != null) {
-            leaderboardRefreshTask.cancel();
-        }
-        if (accountCacheMaintenanceTask != null) {
-            accountCacheMaintenanceTask.cancel();
-        }
-        if (onlineAccountRefreshTask != null) {
-            onlineAccountRefreshTask.cancel();
-        }
+        cancelReplaced(tasks, Map.of());
+        tasks = Map.of();
         getServer().getServicesManager().unregisterAll(this);
         if (service != null) {
             service.shutdown();

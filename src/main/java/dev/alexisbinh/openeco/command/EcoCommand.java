@@ -45,7 +45,7 @@ public class EcoCommand implements TabExecutor {
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
 
     private static final List<String> SUBCOMMANDS = Arrays.asList(
-            "give", "take", "set", "reset", "delete", "freeze", "unfreeze", "rename", "info", "supply", "reload");
+            "give", "take", "set", "reset", "delete", "freeze", "unfreeze", "rename", "info", "supply", "config", "reload");
 
     private final AccountService service;
     private final OpenEcoPlugin plugin;
@@ -62,19 +62,26 @@ public class EcoCommand implements TabExecutor {
                              @NotNull String label, @NotNull String[] args) {
         if (args.length == 0) {
             messages.sendOrDefault(sender, "eco-usage",
-                    "<red>Usage: /<command> <give|take|set|reset|delete|freeze|unfreeze|rename|info|supply|reload> <player> [amount] [currency]",
+                    "<red>Usage: /<command> <give|take|set|reset|delete|freeze|unfreeze|rename|info|supply|config|reload> <player> [amount] [currency]",
                     Placeholder.unparsed("command", command.getName()));
             return true;
         }
 
         String sub = args[0].toLowerCase(Locale.ROOT);
 
+        if (sub.equals("config")) {
+            if (!hasSubcommandPermission(sender, sub)) messages.send(sender, "no-permission");
+            else if (args.length != 2 || !args[1].equalsIgnoreCase("check")) sender.sendMessage("/eco config check");
+            else messages.send(sender, plugin.reviewSettings(false, sender::sendMessage)
+                    ? "eco-config-valid" : "eco-config-invalid");
+            return true;
+        }
         if (sub.equals("reload")) {
             if (!sender.hasPermission("openeco.command.eco.reload")) {
                 messages.send(sender, "no-permission");
                 return true;
             }
-            if (plugin.reloadSettings()) {
+            if (plugin.reviewSettings(true, sender::sendMessage)) {
                 messages.send(sender, "eco-reload");
             } else {
                 messages.send(sender, "eco-reload-failed");
@@ -288,7 +295,7 @@ public class EcoCommand implements TabExecutor {
         };
         if (perm == null) {
             messages.sendOrDefault(sender, "eco-unknown-subcommand",
-                    "<red>Unknown subcommand. Use: give, take, set, reset, delete, freeze, unfreeze, rename, info, supply, reload.");
+                    "<red>Unknown subcommand. Use: give, take, set, reset, delete, freeze, unfreeze, rename, info, supply, config, reload.");
             return true;
         }
         if (!sender.hasPermission(perm)) {
@@ -416,7 +423,7 @@ public class EcoCommand implements TabExecutor {
     }
 
     private static boolean hasSubcommandPermission(CommandSender sender, String subcommand) {
-        return sender.hasPermission("openeco.command.eco." + subcommand);
+        return sender.hasPermission("openeco.command.eco." + (subcommand.equals("config") ? "config.check" : subcommand));
     }
 
     @Override
@@ -428,6 +435,8 @@ public class EcoCommand implements TabExecutor {
                     .filter(s -> s.startsWith(prefix) && hasSubcommandPermission(sender, s))
                     .toList();
         }
+        if (args.length == 2 && args[0].equalsIgnoreCase("config"))
+            return hasSubcommandPermission(sender, "config") ? List.of("check") : List.of();
         if (args.length == 2) {
             String sub = args[0].toLowerCase(Locale.ROOT);
             if (sub.equals("supply") && hasSubcommandPermission(sender, "supply")) {
@@ -490,7 +499,7 @@ public class EcoCommand implements TabExecutor {
         Runnable loadAndReply = () -> {
             try {
                 BigDecimal totalSupply = service.getTotalSupply(finalCurrency);
-                boolean treasuryEnabled = service.isTreasuryTaxRoutingEnabled();
+                boolean treasuryEnabled = service.isTreasuryTaxRoutingEnabled(currencyId);
                 BigDecimal treasuryBalance = treasuryEnabled ? service.getTreasuryBalance(finalCurrency) : null;
                 dispatchReply(sender, () -> {
                     messages.sendOrDefault(sender, "eco-supply-header",

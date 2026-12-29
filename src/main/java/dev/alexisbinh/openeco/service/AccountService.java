@@ -164,7 +164,7 @@ public class AccountService {
     private boolean accountLoadingModeInitialized;
 
     // Pay cooldown tracker
-    private final ConcurrentHashMap<UUID, Long> lastPayTime = new ConcurrentHashMap<>();
+    private final PaymentCooldowns cooldowns = new PaymentCooldowns(System::currentTimeMillis);
 
     public AccountService(AccountRepository repository, JavaPlugin plugin, FileConfiguration config) {
         this(repository, plugin.getLogger(), plugin.getName(), config, new BukkitEventDispatcher(plugin));
@@ -202,7 +202,7 @@ public class AccountService {
         this.economyOperations = new EconomyOperations(
                 accountRegistry,
                 () -> this.config,
-                lastPayTime,
+                cooldowns,
                 this::logTransaction,
                 eventDispatcher,
                 this::markLeaderboardDirty,
@@ -221,7 +221,7 @@ public class AccountService {
                 accountIdentityLock,
                 accountIdentityVersion,
                 lazyAccountLoader,
-                lastPayTime,
+                cooldowns,
                 () -> this.config,
                 () -> this.lazyAccountMode,
                 this::isDbAuthoritativeCrossServerEnabled,
@@ -256,6 +256,14 @@ public class AccountService {
     }
 
     private void readConfig(FileConfiguration config) {
+        parseSettings(config, log, this);
+    }
+
+    public static void validateSettings(FileConfiguration config, Logger log) {
+        parseSettings(config, log, null);
+    }
+
+    private static void parseSettings(FileConfiguration config, Logger log, AccountService target) {
         EconomyConfigSnapshot updated = EconomyConfigSnapshot.from(config);
         String loadingMode = config.getString("account-loading.mode", "lazy");
         if (loadingMode == null || (!loadingMode.equalsIgnoreCase("eager") && !loadingMode.equalsIgnoreCase("lazy"))) {
@@ -289,6 +297,14 @@ public class AccountService {
             log.warning("notifications.pay-received.cross-server has no effect while "
                     + "cross-server.refresh-interval-seconds is 0");
         }
+        if (target != null) target.applySettings(updated, config, requestedLazyMode, requestedCacheEnabled,
+                maximumSize, expireMinutes, requestedCrossServerEnabled, requestedWriteMode, requestedRefreshIntervalSeconds);
+    }
+
+    private void applySettings(EconomyConfigSnapshot updated, FileConfiguration config,
+                               boolean requestedLazyMode, boolean requestedCacheEnabled, int maximumSize,
+                               long expireMinutes, boolean requestedCrossServerEnabled,
+                               CrossServerWriteMode requestedWriteMode, int requestedRefreshIntervalSeconds) {
         if (crossServerModeInitialized && requestedCrossServerEnabled != crossServerEnabled) {
             throw new IllegalArgumentException("cross-server.enabled requires a server restart");
         }
@@ -695,6 +711,16 @@ public class AccountService {
                 recipient.getLastKnownName());
     }
 
+    public PaymentRules getPaymentRules(String currencyId) {
+        return config.rules(currencyId);
+    }
+
+    public PayResult payNamedRecipient(UUID fromId, AccountRecord recipient, String currencyId,
+                                       BigDecimal amount, boolean bypassPayToggle, PaymentRules expected) {
+        return economyOperations.pay(fromId, recipient.getId(), currencyId, amount, bypassPayToggle,
+                recipient.getLastKnownName(), expected);
+    }
+
     /** Atomic peer transfer without pay cooldown, tax, or cancellable pay events. */
     public DirectTransferResult directTransfer(UUID fromId, UUID toId, BigDecimal rawAmount) {
         return directTransfer(fromId, toId, config.currencyId(), rawAmount);
@@ -1074,7 +1100,12 @@ public class AccountService {
     public BigDecimal getPayTaxRate() { return config.payTaxRate(); }
     public BigDecimal getPayMinAmount() { return config.payMinAmount(); }
     public @Nullable BigDecimal getPayMinAmount(String currencyId) { return config.payMinAmount(currencyId); }
-    public boolean isTreasuryTaxRoutingEnabled() { return config.taxDestination() == TaxDestination.TREASURY; }
+    public boolean isTreasuryTaxRoutingEnabled(String id) {
+        var rule = config.rules(id);
+        return rule != null && rule.destination() == TaxDestination.TREASURY;
+    }
+
+    public boolean isTreasuryTaxRoutingEnabled() { return config.needsTreasury(); }
     public String getTreasuryAccountName() { return config.treasuryAccountName(); }
     public @Nullable BigDecimal getPayConfirmAbove() { return config.payConfirmAbove(); }
     public @Nullable BigDecimal getPayConfirmAbove(String currencyId) { return config.payConfirmAbove(currencyId); }
@@ -1166,6 +1197,7 @@ public class AccountService {
      * @return true when every dirty record reached storage
      */
     public boolean flushDirty() {
+        cooldowns.prune();
         return persistenceManager.flushDirty();
     }
 

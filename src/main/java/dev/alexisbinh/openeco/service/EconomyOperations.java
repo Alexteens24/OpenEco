@@ -63,7 +63,7 @@ final class EconomyOperations {
 
     private final AccountRegistry accountRegistry;
     private final Supplier<EconomyConfigSnapshot> configSupplier;
-    private final Map<UUID, Long> lastPayTime;
+    private final PaymentCooldowns cooldowns;
     private final Consumer<TransactionEntry> transactionLogger;
     private final EventDispatcher eventDispatcher;
     private final Consumer<String> leaderboardDirtyMarker;
@@ -74,31 +74,31 @@ final class EconomyOperations {
 
     EconomyOperations(AccountRegistry accountRegistry,
                       Supplier<EconomyConfigSnapshot> configSupplier,
-                      Map<UUID, Long> lastPayTime,
+                      PaymentCooldowns cooldowns,
                       Consumer<TransactionEntry> transactionLogger,
                       EventDispatcher eventDispatcher,
                       Consumer<String> leaderboardDirtyMarker,
                       Function<UUID, AccountLease> accountLoader) {
-        this(accountRegistry, configSupplier, lastPayTime, transactionLogger, eventDispatcher,
+        this(accountRegistry, configSupplier, cooldowns, transactionLogger, eventDispatcher,
                 leaderboardDirtyMarker, accountLoader, null, () -> false, null);
     }
 
     EconomyOperations(AccountRegistry accountRegistry,
                       Supplier<EconomyConfigSnapshot> configSupplier,
-                      Map<UUID, Long> lastPayTime,
+                      PaymentCooldowns cooldowns,
                       Consumer<TransactionEntry> transactionLogger,
                       EventDispatcher eventDispatcher,
                       Consumer<String> leaderboardDirtyMarker,
                       Function<UUID, AccountLease> accountLoader,
                       @Nullable AccountRepository repository,
                       BooleanSupplier dbAuthoritativeSupplier) {
-        this(accountRegistry, configSupplier, lastPayTime, transactionLogger, eventDispatcher,
+        this(accountRegistry, configSupplier, cooldowns, transactionLogger, eventDispatcher,
                 leaderboardDirtyMarker, accountLoader, repository, dbAuthoritativeSupplier, null);
     }
 
     EconomyOperations(AccountRegistry accountRegistry,
                       Supplier<EconomyConfigSnapshot> configSupplier,
-                      Map<UUID, Long> lastPayTime,
+                      PaymentCooldowns cooldowns,
                       Consumer<TransactionEntry> transactionLogger,
                       EventDispatcher eventDispatcher,
                       Consumer<String> leaderboardDirtyMarker,
@@ -108,7 +108,7 @@ final class EconomyOperations {
                       @Nullable UnaryOperator<AccountRecord> freshRecordApplier) {
         this.accountRegistry = accountRegistry;
         this.configSupplier = configSupplier;
-        this.lastPayTime = lastPayTime;
+        this.cooldowns = cooldowns;
         this.transactionLogger = transactionLogger;
         this.eventDispatcher = eventDispatcher;
         this.leaderboardDirtyMarker = leaderboardDirtyMarker;
@@ -635,18 +635,16 @@ final class EconomyOperations {
         BigDecimal tax = computeTax(scaled, currentConfig, currency);
         BigDecimal received = scaled.subtract(tax);
 
-        if (currentConfig.payCooldownMs() > 0) {
-            long last = lastPayTime.getOrDefault(fromId, 0L);
-            long remaining = currentConfig.payCooldownMs() - (System.currentTimeMillis() - last);
-            if (remaining > 0) {
-                return new TransferPreviewResult(
-                        TransferPreviewResult.Status.COOLDOWN,
-                        scaled,
-                        received,
-                        tax,
-                        remaining,
-                        null);
-            }
+        var rules = currentConfig.rules(currency.id());
+        if (!rules.enabled() || rules.maxAmount() != null && scaled.compareTo(rules.maxAmount()) > 0) {
+            return new TransferPreviewResult(rules.enabled() ? TransferPreviewResult.Status.TOO_HIGH
+                    : TransferPreviewResult.Status.PAY_DISABLED, scaled, received, tax, 0, null);
+        }
+
+        long remaining = cooldowns.remaining(fromId, rules.separateCooldown() ? currency.id() : "");
+        if (remaining > 0) {
+            return new TransferPreviewResult(TransferPreviewResult.Status.COOLDOWN, scaled,
+                    received, tax, remaining, null);
         }
 
         BigDecimal minimumAmount = scaledMinimumAmount(currentConfig, currency);
@@ -926,7 +924,13 @@ final class EconomyOperations {
 
     PayResult pay(UUID fromId, UUID toId, String currencyId, BigDecimal rawAmount, boolean bypassPayToggle,
                   @Nullable String expectedRecipientName) {
+        return pay(fromId, toId, currencyId, rawAmount, bypassPayToggle, expectedRecipientName, null);
+    }
+
+    PayResult pay(UUID fromId, UUID toId, String currencyId, BigDecimal rawAmount, boolean bypassPayToggle,
+                  @Nullable String expectedRecipientName, @Nullable PaymentRules expected) {
         EconomyConfigSnapshot currentConfig = configSupplier.get();
+        if (expected != null && !expected.equals(currentConfig.rules(currencyId))) return PayResult.cancelled();
         CurrencyDefinition currency = resolveCurrency(currentConfig, currencyId);
         if (currency == null) {
             return PayResult.unknownCurrency();
@@ -941,16 +945,9 @@ final class EconomyOperations {
             return PayResult.selfTransfer();
         }
 
-        if (currentConfig.payCooldownMs() > 0) {
-            long last = lastPayTime.getOrDefault(fromId, 0L);
-            long remaining = currentConfig.payCooldownMs() - (System.currentTimeMillis() - last);
-            if (remaining > 0) {
-                return PayResult.onCooldown(remaining);
-            }
-            if (last != 0L) {
-                lastPayTime.remove(fromId, last);
-            }
-        }
+        var rules = currentConfig.rules(currency.id());
+        if (!rules.enabled()) return PayResult.disabled();
+        if (rules.maxAmount() != null && scaled.compareTo(rules.maxAmount()) > 0) return PayResult.tooHigh();
 
         BigDecimal minimumAmount = scaledMinimumAmount(currentConfig, currency);
         if (minimumAmount != null && scaled.compareTo(minimumAmount) < 0) {
@@ -959,8 +956,25 @@ final class EconomyOperations {
 
         BigDecimal tax = computeTax(scaled, currentConfig, currency);
         BigDecimal received = scaled.subtract(tax);
+        String key = rules.separateCooldown() ? currency.id() : "";
+        long wait = cooldowns.reserve(fromId, key, rules.cooldownMs());
+        if (wait > 0) return PayResult.onCooldown(wait);
+        boolean success = false;
+        try {
+            PayResult result = commitPayment(fromId, toId, currency, scaled, received, tax,
+                    currentConfig, bypassPayToggle, expectedRecipientName);
+            success = result.isSuccess();
+            return result;
+        } finally {
+            cooldowns.finish(fromId, key, rules.cooldownMs(), success);
+        }
+    }
+
+    private PayResult commitPayment(UUID fromId, UUID toId, CurrencyDefinition currency, BigDecimal scaled,
+                                    BigDecimal received, BigDecimal tax, EconomyConfigSnapshot currentConfig,
+                                    boolean bypassPayToggle, @Nullable String expectedRecipientName) {
         boolean routeTax = tax.signum() > 0
-                && currentConfig.taxDestination() == TaxDestination.TREASURY
+                && currentConfig.rules(currency.id()).destination() == TaxDestination.TREASURY
                 && !fromId.equals(AccountService.TREASURY_ACCOUNT_ID)
                 && !toId.equals(AccountService.TREASURY_ACCOUNT_ID);
 
@@ -1021,17 +1035,6 @@ final class EconomyOperations {
                         return PayResult.receiverBlocked();
                     }
 
-                    if (currentConfig.payCooldownMs() > 0) {
-                        long last = lastPayTime.getOrDefault(fromId, 0L);
-                        long remaining = currentConfig.payCooldownMs() - (System.currentTimeMillis() - last);
-                        if (remaining > 0) {
-                            return PayResult.onCooldown(remaining);
-                        }
-                        if (last != 0L) {
-                            lastPayTime.remove(fromId, last);
-                        }
-                    }
-
                     BigDecimal fromBefore = fromRecord.getBalance(currency.id());
                     if (fromBefore.compareTo(scaled) < 0) {
                         return PayResult.insufficientFunds();
@@ -1047,7 +1050,6 @@ final class EconomyOperations {
 
                     fromRecord.setBalance(currency.id(), fromAfter);
                     toRecord.setBalance(currency.id(), toAfter);
-                    lastPayTime.put(fromId, System.currentTimeMillis());
 
                     long now = System.currentTimeMillis();
                     transactionLogger.accept(new TransactionEntry(TransactionType.PAY_SENT, toId, fromId, scaled, fromBefore, fromAfter, now, null, null, currency.id()));
@@ -1176,7 +1178,7 @@ final class EconomyOperations {
 
     private static BigDecimal computeTax(BigDecimal scaledAmount, EconomyConfigSnapshot config, CurrencyDefinition currency) {
         return scaledAmount
-                .multiply(config.payTaxRate())
+                .multiply(config.rules(currency.id()).taxPercent())
                 .divide(BigDecimal.valueOf(100), currency.fractionalDigits(), RoundingMode.HALF_UP);
     }
 
@@ -1486,17 +1488,6 @@ final class EconomyOperations {
             return PayResult.cancelled();
         }
 
-        if (currentConfig.payCooldownMs() > 0) {
-            long last = lastPayTime.getOrDefault(fromId, 0L);
-            long remaining = currentConfig.payCooldownMs() - (System.currentTimeMillis() - last);
-            if (remaining > 0) {
-                return PayResult.onCooldown(remaining);
-            }
-            if (last != 0L) {
-                lastPayTime.remove(fromId, last);
-            }
-        }
-
         PayOutcome outcome;
         try {
             outcome = repository.executePay(new PayRequest(
@@ -1523,7 +1514,6 @@ final class EconomyOperations {
                 default -> PayResult.cancelled();
             };
         }
-        lastPayTime.put(fromId, outcome.updatedAt());
         applyCommittedBalance(fromId, currency.id(), outcome.fromAfter(), outcome.fromNewVersion(), outcome.updatedAt());
         applyCommittedBalance(toId, currency.id(), outcome.toAfter(), outcome.toNewVersion(), outcome.updatedAt());
         if (outcome.treasuryCredited() && outcome.treasuryAfter() != null) {

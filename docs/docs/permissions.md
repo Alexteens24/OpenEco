@@ -76,6 +76,10 @@ Use `/eco info`.
 Use `/eco supply`.
 </PermRow>
 
+<PermRow permission="openeco.command.eco.config.check" defaultVal="op">
+Validate the configuration with `/eco config check`.
+</PermRow>
+
 <PermRow permission="openeco.command.eco.reload" defaultVal="op">
 Use `/eco reload`.
 </PermRow>

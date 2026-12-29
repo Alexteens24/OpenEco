@@ -66,6 +66,7 @@ permissions:
       openeco.command.eco.rename: true
       openeco.command.eco.info: true
       openeco.command.eco.supply: true
+      openeco.command.eco.config.check: true
       openeco.command.eco.reload: true
       openeco.migrator.admin: true
       openeco.command.balance.others: true
@@ -105,6 +106,8 @@ permissions:
     default: op
   openeco.command.eco.set:
     description: Set a player's balance
+    default: op
+  openeco.command.eco.config.check:
     default: op
   openeco.command.eco.reload:
     description: Reload openeco configuration

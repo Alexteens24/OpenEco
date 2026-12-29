@@ -20,7 +20,7 @@ import java.math.BigDecimal;
 
 public final class PayResult {
 
-    public enum Status { SUCCESS, UNKNOWN_CURRENCY, COOLDOWN, INSUFFICIENT_FUNDS, ACCOUNT_NOT_FOUND, BALANCE_LIMIT, CANCELLED, TOO_LOW, INVALID_AMOUNT, SELF_TRANSFER, FROZEN, RECEIVER_BLOCKED }
+    public enum Status { SUCCESS, UNKNOWN_CURRENCY, COOLDOWN, INSUFFICIENT_FUNDS, ACCOUNT_NOT_FOUND, BALANCE_LIMIT, CANCELLED, PAY_DISABLED, TOO_HIGH, TOO_LOW, INVALID_AMOUNT, SELF_TRANSFER, FROZEN, RECEIVER_BLOCKED }
 
     private final Status status;
     private final BigDecimal sent;
@@ -82,6 +82,14 @@ public final class PayResult {
 
     public static PayResult cancelled() {
         return new PayResult(Status.CANCELLED, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, null, 0);
+    }
+
+    public static PayResult disabled() {
+        return new PayResult(Status.PAY_DISABLED, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, null, 0);
+    }
+
+    public static PayResult tooHigh() {
+        return new PayResult(Status.TOO_HIGH, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, null, 0);
     }
 
     public static PayResult tooLow(BigDecimal minimum) {

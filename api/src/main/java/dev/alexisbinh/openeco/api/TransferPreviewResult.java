@@ -39,6 +39,8 @@ public record TransferPreviewResult(
         INSUFFICIENT_FUNDS,
         ACCOUNT_NOT_FOUND,
         BALANCE_LIMIT,
+        PAY_DISABLED,
+        TOO_HIGH,
         TOO_LOW,
         INVALID_AMOUNT,
         SELF_TRANSFER,

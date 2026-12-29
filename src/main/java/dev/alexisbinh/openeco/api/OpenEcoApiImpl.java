@@ -765,6 +765,8 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
             case ACCOUNT_NOT_FOUND -> TransferResult.Status.ACCOUNT_NOT_FOUND;
             case BALANCE_LIMIT -> TransferResult.Status.BALANCE_LIMIT;
             case CANCELLED -> TransferResult.Status.CANCELLED;
+            case PAY_DISABLED -> TransferResult.Status.PAY_DISABLED;
+            case TOO_HIGH -> TransferResult.Status.TOO_HIGH;
             case TOO_LOW -> TransferResult.Status.TOO_LOW;
             case INVALID_AMOUNT -> TransferResult.Status.INVALID_AMOUNT;
             case SELF_TRANSFER -> TransferResult.Status.SELF_TRANSFER;

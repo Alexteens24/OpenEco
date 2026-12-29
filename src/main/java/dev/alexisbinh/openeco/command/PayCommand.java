@@ -20,6 +20,7 @@ import dev.alexisbinh.openeco.Messages;
 import dev.alexisbinh.openeco.api.TransferPreviewResult;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.PayResult;
+import dev.alexisbinh.openeco.service.PaymentRules;
 import dev.alexisbinh.openeco.service.AccountService;
 import dev.alexisbinh.openeco.service.NotificationSound;
 import dev.alexisbinh.openeco.ui.NavButton;
@@ -53,7 +54,8 @@ public class PayCommand implements TabExecutor {
     private final @Nullable UiRouter uiRouter;
     private final ConcurrentHashMap<UUID, PendingConfirmation> pendingConfirmations = new ConcurrentHashMap<>();
 
-    private record PendingConfirmation(UUID targetId, String currencyId, BigDecimal amount, long expiresAt) {
+    private record PendingConfirmation(UUID targetId, String currencyId, BigDecimal amount, long expiresAt,
+                                       UUID token, PaymentRules rules) {
     }
 
     public PayCommand(AccountService service, Messages messages) {
@@ -83,7 +85,8 @@ public class PayCommand implements TabExecutor {
             messages.send(payer, "no-permission");
             return true;
         }
-        if (args.length < 2 || args.length > 3) {
+        boolean clicked = args.length == 4 && args[3].startsWith("confirm-");
+        if (args.length < 2 || args.length > 3 && !clicked) {
             messages.sendOrDefault(payer, "pay-usage",
                     "<red>Usage: /<command> <player> <amount> [currency]",
                     Placeholder.unparsed("command", command.getName()));
@@ -97,7 +100,7 @@ public class PayCommand implements TabExecutor {
         }
         BigDecimal amount = parsed.amount();
 
-        boolean explicitCurrency = args.length == 3;
+        boolean explicitCurrency = args.length >= 3;
         String currencyId = explicitCurrency ? args[2] : service.getCurrencyId();
         if (explicitCurrency && !service.hasCurrency(currencyId)) {
             messages.send(payer, "unknown-currency");
@@ -111,12 +114,12 @@ public class PayCommand implements TabExecutor {
         boolean bypassPayToggle = payer.hasPermission("openeco.command.pay.bypass-toggle");
         String recipientName = args[0];
         runMutation(payer, () -> handlePayment(payer, command, recipientName, currencyId,
-                explicitCurrency, amount, bypassPayToggle));
+                clicked ? args[3] : null, amount, bypassPayToggle));
         return true;
     }
 
     private void handlePayment(Player payer, Command command, String recipientName, String currencyId,
-                               boolean explicitCurrency, BigDecimal amount, boolean bypassPayToggle) {
+                               String clickToken, BigDecimal amount, boolean bypassPayToggle) {
         var optTarget = service.findPaymentRecipient(recipientName);
         if (optTarget.isEmpty()) {
             dispatchPlayerReply(payer, () -> messages.send(payer, "account-not-found",
@@ -129,14 +132,35 @@ public class PayCommand implements TabExecutor {
             return;
         }
 
-        BigDecimal confirmAbove = service.getPayConfirmAbove(currencyId);
-        BigDecimal confirmAmount = confirmAbove != null
-                ? amount.setScale(service.getFractionalDigits(currencyId), java.math.RoundingMode.HALF_UP)
+        PaymentRules rules = service.getPaymentRules(currencyId);
+        if (rules == null) {
+            dispatchPlayerReply(payer, () -> messages.send(payer, "unknown-currency"));
+            return;
+        }
+        BigDecimal confirmAbove = rules.confirmAbove();
+        UUID payerId = payer.getUniqueId();
+        PendingConfirmation pending = pendingConfirmations.get(payerId);
+        BigDecimal confirmAmount = confirmAbove != null || pending != null
+                ? amount.setScale(rules.digits(), java.math.RoundingMode.HALF_UP)
                 : amount;
-        if (confirmAbove != null && confirmAmount.compareTo(confirmAbove) >= 0
-                && !consumeConfirmation(payer.getUniqueId(), target.getId(), currencyId, confirmAmount)) {
+        boolean matches = pending != null && pending.targetId().equals(target.getId())
+                && pending.currencyId().equalsIgnoreCase(currencyId)
+                && pending.amount().compareTo(confirmAmount) == 0;
+        if (clickToken != null && (!matches || !clickToken.equals("confirm-" + pending.token())
+                || pending.expiresAt() <= System.currentTimeMillis())) {
+            dispatchPlayerReply(payer, () -> messages.send(payer, "pay-confirm-expired"));
+            return;
+        }
+        boolean confirmed = matches && pending.expiresAt() > System.currentTimeMillis()
+                && java.util.Objects.equals(pending.rules(), rules);
+        if (confirmed && !pendingConfirmations.remove(payerId, pending)) return;
+        if (!confirmed && (matches || confirmAbove != null && confirmAmount.compareTo(confirmAbove) >= 0)) {
             TransferPreviewResult preview = service.previewTransfer(
                     payer.getUniqueId(), target.getId(), currencyId, amount, bypassPayToggle);
+            if (!rules.equals(service.getPaymentRules(currencyId))) {
+                dispatchPlayerReply(payer, () -> messages.send(payer, "pay-confirm-expired"));
+                return;
+            }
             dispatchPlayerReply(payer, () -> {
                 if (!preview.isAllowed()) {
                     sendPreviewFailure(payer, target, currencyId, preview);
@@ -144,15 +168,12 @@ public class PayCommand implements TabExecutor {
                 }
                 long now = System.currentTimeMillis();
                 pendingConfirmations.entrySet().removeIf(entry -> entry.getValue().expiresAt() < now);
-                pendingConfirmations.put(payer.getUniqueId(), new PendingConfirmation(
-                        target.getId(), currencyId, confirmAmount, now + service.getPayConfirmTimeoutMs()));
-
-                String clickCommand = explicitCurrency
-                        ? CommandRefs.runCommand(plugin, command.getName(),
-                                target.getLastKnownName(), amount.toPlainString(), currencyId)
-                        : CommandRefs.runCommand(plugin, command.getName(),
-                                target.getLastKnownName(), amount.toPlainString());
-                long timeoutSeconds = Math.max(1L, service.getPayConfirmTimeoutMs() / 1000L);
+                UUID token = UUID.randomUUID();
+                pendingConfirmations.put(payerId, new PendingConfirmation(
+                        target.getId(), currencyId, confirmAmount, now + rules.timeoutMs(), token, rules));
+                String clickCommand = CommandRefs.runCommand(plugin, command.getName(),
+                        target.getLastKnownName(), amount.toPlainString(), currencyId, "confirm-" + token);
+                long timeoutSeconds = Math.max(1L, rules.timeoutMs() / 1000L);
                 if (uiRouter != null && uiRouter.showPayConfirmation(payer, confirmPanel(
                         target.getLastKnownName(), currencyId, preview, timeoutSeconds, clickCommand))) {
                     return;
@@ -171,7 +192,7 @@ public class PayCommand implements TabExecutor {
             return;
         }
 
-        PayResult result = service.payNamedRecipient(payer.getUniqueId(), target, currencyId, amount, bypassPayToggle);
+        PayResult result = service.payNamedRecipient(payer.getUniqueId(), target, currencyId, amount, bypassPayToggle, rules);
         dispatchPlayerReply(payer, () -> sendPaymentResult(payer, target, currencyId, result));
         if (result.isSuccess()) {
             Player onlineTarget = payer.getServer().getPlayer(target.getId());
@@ -207,6 +228,8 @@ public class PayCommand implements TabExecutor {
             case INVALID_AMOUNT      -> messages.send(payer, "invalid-amount", Placeholder.unparsed("reason", ""));
             case SELF_TRANSFER      -> messages.send(payer, "self-pay");
             case INSUFFICIENT_FUNDS -> messages.send(payer, "insufficient-funds");
+            case PAY_DISABLED -> messages.send(payer, "pay-disabled");
+            case TOO_HIGH -> messages.send(payer, "pay-too-high");
             case TOO_LOW            -> messages.send(payer, "pay-too-low",
                 Placeholder.unparsed("min", service.format(result.getMinimumAmount(), currencyId)));
             case CANCELLED          -> messages.send(payer, "pay-cancelled");
@@ -262,23 +285,6 @@ public class PayCommand implements TabExecutor {
         plugin.getServer().getGlobalRegionScheduler().run(plugin, task -> reply.run());
     }
 
-    private boolean consumeConfirmation(UUID payerId, UUID targetId, String currencyId, BigDecimal amount) {
-        PendingConfirmation pending = pendingConfirmations.get(payerId);
-        if (pending == null) {
-            return false;
-        }
-        if (pending.expiresAt() < System.currentTimeMillis()) {
-            pendingConfirmations.remove(payerId, pending);
-            return false;
-        }
-        if (!pending.targetId().equals(targetId)
-                || !pending.currencyId().equalsIgnoreCase(currencyId)
-                || pending.amount().compareTo(amount) != 0) {
-            return false;
-        }
-        return pendingConfirmations.remove(payerId, pending);
-    }
-
     private void sendPreviewFailure(Player payer, AccountRecord target, String currencyId,
                                     TransferPreviewResult preview) {
         switch (preview.status()) {
@@ -286,6 +292,8 @@ public class PayCommand implements TabExecutor {
             case INVALID_AMOUNT -> messages.send(payer, "invalid-amount",
                     Placeholder.unparsed("reason", ""));
             case SELF_TRANSFER -> messages.send(payer, "self-pay");
+            case PAY_DISABLED -> messages.send(payer, "pay-disabled");
+            case TOO_HIGH -> messages.send(payer, "pay-too-high");
             case TOO_LOW -> messages.send(payer, "pay-too-low", Placeholder.unparsed("min",
                     service.format(preview.minimumAmount() != null ? preview.minimumAmount() : BigDecimal.ZERO,
                             currencyId)));

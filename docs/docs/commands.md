@@ -13,7 +13,7 @@ View the richest players. Supports pagination and an optional currency filter. R
 </CommandRow>
 
 <CommandRow commands="/pay <player> <amount> [currency]" permission="openeco.command.pay">
-Send money to another player. Amounts accept configured suffixes from `number-format.suffixes` (e.g. `1.5k`, `2m`). Respects pay cooldown, transfer tax (burned or routed to the treasury account), confirmation threshold, and minimum transaction limits from the config (including optional <code>pay.per-currency.&lt;id&gt;</code> overrides). Payments at or above the effective `confirm-above` show a clickable confirm button first; running the same command again within `pay.confirm-timeout-seconds` confirms as well. Players who disabled incoming payments with `/paytoggle` reject `/pay` unless the sender has `openeco.command.pay.bypass-toggle`.
+Send money to another player. Amounts accept configured suffixes from `number-format.suffixes` (e.g. `1.5k`, `2m`). Respects pay cooldown, transfer tax (burned or routed to the treasury account), confirmation threshold, and minimum and maximum payment amounts from the config (including optional <code>pay.per-currency.&lt;id&gt;</code> overrides). Payments at or above the effective `confirm-above` show a clickable confirm button first; running the same command again within `pay.confirm-timeout-seconds` confirms as well. Players who disabled incoming payments with `/paytoggle` reject `/pay` unless the sender has `openeco.command.pay.bypass-toggle`.
 </CommandRow>
 
 <CommandRow commands="/paytoggle [on|off]" permission="openeco.command.paytoggle">
@@ -72,10 +72,12 @@ Show detailed account information: UUID, system flag, frozen state, `/paytoggle`
 Show the circulating supply held by non-system player accounts (and the treasury balance separately when treasury routing is enabled).
 </CommandRow>
 
-<CommandRow commands="/eco reload" permission="openeco.command.eco.reload">
-Reload `config.yml` and message templates. Restarts autosave, leaderboard refresh, and history prune schedulers.
+<CommandRow commands="/eco config check" permission="openeco.command.eco.config.check">
+Check the file on disk and report errors, warnings and settings that need a restart. The check leaves the file and running server untouched.
+</CommandRow>
 
-Does not replace a restart after changing storage backends or `cross-server.enabled`.
+<CommandRow commands="/eco reload" permission="openeco.command.eco.reload">
+Validate the proposed settings and apply live changes. Only tasks whose schedules change are replaced.
 </CommandRow>
 
 ::: tip Alias
@@ -114,10 +116,6 @@ Useful after direct database edits or when debugging a suspected stale balance.
 
 ## What `/eco reload` does
 
-`reloadSettings()` runs on the main thread and:
+OpenEco checks both the proposed file and the settings that can take effect immediately. An invalid configuration leaves the previous settings active. Storage, commands, cross-server enabled/write mode, account loading mode and lazy cache enablement stay at their running values until restart.
 
-1. Reloads `config.yml` from disk (including legacy `currency.*` → `currencies.*` migration).
-2. Refreshes message templates and UI dialog settings.
-3. Restarts autosave, leaderboard refresh, lazy cache maintenance, and history prune schedulers.
-
-Storage type, cross-server mode, the `commands` section, and account load strategy still require a full server restart.
+Back up your data before changing currency IDs, the default currency or precision. Reload rejects currency removals, default currency changes and reductions in precision. A restart alone does not convert balances.

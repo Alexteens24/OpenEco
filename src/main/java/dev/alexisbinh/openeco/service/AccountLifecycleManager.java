@@ -33,7 +33,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -58,7 +57,7 @@ final class AccountLifecycleManager {
     private final Object accountIdentityLock;
     private final AtomicLong accountIdentityVersion;
     private final LazyAccountLoader accountLoader;
-    private final ConcurrentHashMap<UUID, Long> lastPayTime;
+    private final PaymentCooldowns cooldowns;
     private final Supplier<EconomyConfigSnapshot> configSupplier;
     private final BooleanSupplier lazyAccountModeSupplier;
     private final BooleanSupplier dbAuthoritativeSupplier;
@@ -76,7 +75,7 @@ final class AccountLifecycleManager {
                             Object accountIdentityLock,
                             AtomicLong accountIdentityVersion,
                             LazyAccountLoader accountLoader,
-                            ConcurrentHashMap<UUID, Long> lastPayTime,
+                            PaymentCooldowns cooldowns,
                             Supplier<EconomyConfigSnapshot> configSupplier,
                             BooleanSupplier lazyAccountModeSupplier,
                             Runnable leaderboardDirtyMarker,
@@ -84,7 +83,7 @@ final class AccountLifecycleManager {
                             Predicate<UUID> accountFlusher) {
         this(repository, accountRegistry, transactionHistoryService, eventDispatcher, log,
                 flushLock, persistenceLock, accountIdentityLock, accountIdentityVersion, accountLoader,
-                lastPayTime, configSupplier, lazyAccountModeSupplier, () -> false,
+                cooldowns, configSupplier, lazyAccountModeSupplier, () -> false,
                 leaderboardDirtyMarker, accountLookup, accountFlusher);
     }
 
@@ -98,7 +97,7 @@ final class AccountLifecycleManager {
                             Object accountIdentityLock,
                             AtomicLong accountIdentityVersion,
                             LazyAccountLoader accountLoader,
-                            ConcurrentHashMap<UUID, Long> lastPayTime,
+                            PaymentCooldowns cooldowns,
                             Supplier<EconomyConfigSnapshot> configSupplier,
                             BooleanSupplier lazyAccountModeSupplier,
                             BooleanSupplier dbAuthoritativeSupplier,
@@ -115,7 +114,7 @@ final class AccountLifecycleManager {
         this.accountIdentityLock = accountIdentityLock;
         this.accountIdentityVersion = accountIdentityVersion;
         this.accountLoader = accountLoader;
-        this.lastPayTime = lastPayTime;
+        this.cooldowns = cooldowns;
         this.configSupplier = configSupplier;
         this.lazyAccountModeSupplier = lazyAccountModeSupplier;
         this.dbAuthoritativeSupplier = dbAuthoritativeSupplier;
@@ -205,7 +204,7 @@ final class AccountLifecycleManager {
      */
     boolean ensureTreasuryAccount() {
         EconomyConfigSnapshot currentConfig = configSupplier.get();
-        if (currentConfig.taxDestination() != TaxDestination.TREASURY) {
+        if (!currentConfig.needsTreasury()) {
             return false;
         }
         try {
@@ -444,7 +443,7 @@ final class AccountLifecycleManager {
                     if (live != null) {
                         accountRegistry.remove(id, live);
                     }
-                    lastPayTime.remove(id);
+                    cooldowns.remove(id);
                     accountIdentityVersion.incrementAndGet();
                 }
                 leaderboardDirtyMarker.run();
@@ -463,7 +462,7 @@ final class AccountLifecycleManager {
                 if (record == null) {
                     return AccountService.DeleteAccountStatus.NOT_FOUND;
                 }
-                Long previousPayTime;
+                Map<String, Long> previousPayTime;
 
                 synchronized (accountIdentityLock) {
                     synchronized (record) {
@@ -476,7 +475,7 @@ final class AccountLifecycleManager {
                         if (!accountRegistry.remove(id, record)) {
                             return AccountService.DeleteAccountStatus.FAILED;
                         }
-                        previousPayTime = lastPayTime.remove(id);
+                        previousPayTime = cooldowns.remove(id);
                     }
 
                     if (!transactionHistoryService.waitForDrain()) {
@@ -518,12 +517,12 @@ final class AccountLifecycleManager {
         }
     }
 
-    private void restoreDeletedAccount(UUID id, AccountRecord record, Long previousPayTime) {
+    private void restoreDeletedAccount(UUID id, AccountRecord record, Map<String, Long> previousPayTime) {
         accountRegistry.restore(record);
         if (previousPayTime != null) {
-            lastPayTime.put(id, previousPayTime);
+            cooldowns.restore(id, previousPayTime);
         } else {
-            lastPayTime.remove(id);
+            cooldowns.remove(id);
         }
         leaderboardDirtyMarker.run();
     }

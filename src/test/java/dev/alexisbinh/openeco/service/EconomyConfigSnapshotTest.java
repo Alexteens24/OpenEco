@@ -230,7 +230,7 @@ class EconomyConfigSnapshotTest {
                 () -> EconomyConfigSnapshot.from(unknownCurrency)).getMessage().contains("missing"));
 
         YamlConfiguration unknownOption = multiCurrencyPayConfig();
-        unknownOption.set("pay.per-currency.gems.tax-percent", 5);
+        unknownOption.set("pay.per-currency.gems.tax-percent-typo", 5);
         assertTrue(assertThrows(IllegalArgumentException.class,
                 () -> EconomyConfigSnapshot.from(unknownOption)).getMessage().contains("tax-percent"));
 

@@ -152,7 +152,7 @@ class EcoCommandTest {
         when(service.getCanonicalCurrencyId("openeco")).thenReturn("openeco");
         when(service.getCurrencyId()).thenReturn("openeco");
         when(service.getTotalSupply("openeco")).thenReturn(new java.math.BigDecimal("1500.00"));
-        when(service.isTreasuryTaxRoutingEnabled()).thenReturn(true);
+        when(service.isTreasuryTaxRoutingEnabled("openeco")).thenReturn(true);
         when(service.getTreasuryAccountName()).thenReturn("Server-Treasury");
         when(service.getTreasuryBalance("openeco")).thenReturn(new java.math.BigDecimal("200.00"));
         when(service.format(new java.math.BigDecimal("1500.00"), "openeco")).thenReturn("1500.00 Dollars");

@@ -51,6 +51,10 @@ The Bukkit plugin id and data folder are both `openeco` (`plugins/openeco/`). `p
 
 If you need to roll back, stop writes, reconcile transactions made since the backup, then restore the matching database, configuration and JARs together.
 
+## Upgrading to 1.9.0-snapshot
+
+Stop the server and back up the database and plugin folder before installing the snapshot. Keep your existing configuration. On startup OpenEco upgrades the file to config version 8. Payments default to enabled, with no maximum and a shared cooldown on each backend. Existing currency overrides carry over. Check the result with `/eco config check`.
+
 ## First-run configuration
 
 Review these sections in `plugins/openeco/config.yml` before launch:
@@ -75,7 +79,7 @@ These cannot be changed safely with `/eco reload` alone:
 - Remote database connection targets
 - `commands` (command names, aliases, and enabled flags)
 - `account-loading.mode` and `account-loading.lazy.cache.enabled`
-- `cross-server.enabled`
+- `cross-server.enabled` and `cross-server.write-mode`
 
 ## Network mode
 

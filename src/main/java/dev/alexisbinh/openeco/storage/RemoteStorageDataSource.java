@@ -29,6 +29,16 @@ public final class RemoteStorageDataSource {
     }
 
     public static HikariDataSource create(DatabaseDialect dialect, FileConfiguration config) {
+        HikariConfig cfg = settings(dialect, config);
+        cfg.setDriverClassName(driverClassName(dialect));
+        return new HikariDataSource(cfg);
+    }
+
+    public static void validate(DatabaseDialect dialect, FileConfiguration config) {
+        settings(dialect, config);
+    }
+
+    private static HikariConfig settings(DatabaseDialect dialect, FileConfiguration config) {
         if (dialect.isLocal()) {
             throw new IllegalArgumentException("Remote datasource requested for local dialect: " + dialect);
         }
@@ -63,8 +73,7 @@ public final class RemoteStorageDataSource {
         cfg.setMinimumIdle(Math.min(2, poolSize));
         cfg.setConnectionTimeout(timeoutSeconds * 1000L);
         cfg.setPoolName("OpenEco-" + dialect.name());
-        cfg.setDriverClassName(driverClassName(dialect));
-        return new HikariDataSource(cfg);
+        return cfg;
     }
 
     static String jdbcUrl(DatabaseDialect dialect, String host, int port, String database, String sslMode) {

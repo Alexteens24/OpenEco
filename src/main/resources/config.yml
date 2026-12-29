@@ -14,7 +14,7 @@
 
 currencies:
   # Preferred multi-currency config. OpenEco will migrate legacy currency.*
-  # keys into this layout on startup/reload and remove the old section.
+  # keys into this layout on startup and remove the old section.
   default: openeco
   definitions:
     openeco:
@@ -103,6 +103,9 @@ account-loading:
       expire-after-access-minutes: 30
 
 pay:
+  enabled: true
+  max-amount: 0
+  cooldown-scope: global
   # Cooldown between /pay uses in seconds (0 = disabled)
   cooldown-seconds: 0
   # Percentage of the sent amount deducted as tax (0.0 = disabled)
@@ -119,7 +122,7 @@ pay:
   # Minimum amount a player can pay in one transaction (0 = no minimum)
   # Raising this helps suppress spammy micro-transfers on live servers.
   min-amount: 0.01
-  # Optional per-currency overrides for min-amount and confirm-above (case-insensitive currency id).
+  # Optional overrides for enabled, min-amount, max-amount, tax-percent, tax-destination, cooldown-seconds and confirm-above (case-insensitive currency id).
   # Set a value to 0 to disable that rule for the specific currency even if the global value is > 0.
   # per-currency:
   #   gems:
@@ -310,6 +313,9 @@ messages:
   unknown-currency: "<red>The selected currency is not available right now."
   pay-balance-limit: "<red><player> has reached the maximum balance and cannot receive more money."
   pay-receiver-blocked: "<red><player> is not accepting incoming payments right now."
+  pay-confirm-expired: "<red>This confirmation is no longer valid. Run /pay again."
+  pay-disabled: "<red>Payments are disabled for this currency."
+  pay-too-high: "<red>This payment exceeds the maximum amount."
   pay-too-low: "<red>Minimum payment amount is <yellow><min><red>."
   pay-cancelled: "<red>The payment was cancelled by a plugin."
   invalid-amount: "<red>Invalid amount. <gray><reason>"
@@ -329,7 +335,7 @@ messages:
   paytoggle-enabled: "<green>You are now accepting incoming /pay payments."
   paytoggle-disabled: "<yellow>You are now blocking incoming /pay payments."
 
-  eco-usage: "<red>Usage: /<command> <give|take|set|reset|delete|freeze|unfreeze|rename|info|supply|reload> <player> [amount] [currency]"
+  eco-usage: "<red>Usage: /<command> <give|take|set|reset|delete|freeze|unfreeze|rename|info|supply|config|reload> <player> [amount] [currency]"
   eco-delete-usage: "<red>Usage: /<command> delete <player>"
   eco-freeze-usage: "<red>Usage: /<command> freeze <player>"
   eco-unfreeze-usage: "<red>Usage: /<command> unfreeze <player>"
@@ -355,6 +361,8 @@ messages:
   eco-unfreeze-failed: "<red>Failed to unfreeze <yellow><player><red>'s account."
   account-frozen: "<red>This account is frozen and cannot perform transactions."
   eco-reset: "<green>Reset <yellow><player><green>'s balance to <yellow><balance><green>."
+  eco-config-valid: "<green>Configuration valid."
+  eco-config-invalid: "<red>Invalid configuration."
   eco-reload: "<green>openeco configuration reloaded."
   eco-reload-failed: "<red>Configuration reload failed. Check the server console for the invalid option."
   eco-rename: "<green>Renamed <yellow><old_name><green>'s account to <yellow><new_name><green>."
@@ -426,4 +434,4 @@ messages:
   offline-payments-more: "<gray>... and <yellow><count> <gray>more. Use /history to see all of them."
 
 # Internal schema version used by OpenEco config migration. Do not remove unless resetting migrations.
-config-version: 7
+config-version: 8

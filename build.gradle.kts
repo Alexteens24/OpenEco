@@ -24,7 +24,7 @@ plugins {
 }
 
 group = "dev.alexisbinh"
-version = "1.8.0"
+version = "1.9.0-snapshot"
 
 allprojects {
     repositories {

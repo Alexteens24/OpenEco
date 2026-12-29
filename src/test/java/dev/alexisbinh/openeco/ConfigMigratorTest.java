@@ -267,7 +267,7 @@ class ConfigMigratorTest {
 
         YamlConfiguration upgraded = ConfigMigrator.rewrite(v1, loadBundledDefaultConfig());
 
-        assertEquals(7, upgraded.getInt("config-version"));
+        assertEquals(8, upgraded.getInt("config-version"));
         assertEquals(1000, upgraded.getInt("number-format.suffixes.k"));
         assertEquals(1, upgraded.getInt("number-format.short-decimal-digits"));
         assertFalse(upgraded.getBoolean("baltop.short-format"));
@@ -285,7 +285,7 @@ class ConfigMigratorTest {
 
         YamlConfiguration upgraded = ConfigMigrator.rewrite(v2, loadBundledDefaultConfig());
 
-        assertEquals(7, upgraded.getInt("config-version"));
+        assertEquals(8, upgraded.getInt("config-version"));
         assertEquals("handoff", upgraded.getString("cross-server.write-mode"));
         assertEquals(2, upgraded.getInt("cross-server.refresh-interval-seconds"));
         assertTrue(upgraded.getBoolean("commands.paytoggle.enabled"));
@@ -299,7 +299,7 @@ class ConfigMigratorTest {
 
         YamlConfiguration upgraded = ConfigMigrator.rewrite(v4, loadBundledDefaultConfig());
 
-        assertEquals(7, upgraded.getInt("config-version"));
+        assertEquals(8, upgraded.getInt("config-version"));
         assertFalse(upgraded.getBoolean("notifications.pay-received.sound.enabled"));
         assertEquals("entity.experience_orb.pickup", upgraded.getString("notifications.pay-received.sound.key"));
         assertEquals(1.0, upgraded.getDouble("notifications.pay-received.sound.volume"));
@@ -314,7 +314,7 @@ class ConfigMigratorTest {
 
         YamlConfiguration upgraded = ConfigMigrator.rewrite(v6, loadBundledDefaultConfig());
 
-        assertEquals(7, upgraded.getInt("config-version"));
+        assertEquals(8, upgraded.getInt("config-version"));
         assertTrue(upgraded.contains("notifications.pay-received.cross-server"));
         assertFalse(upgraded.getBoolean("notifications.pay-received.cross-server"));
     }
@@ -327,7 +327,7 @@ class ConfigMigratorTest {
 
         YamlConfiguration upgraded = ConfigMigrator.rewrite(v5, loadBundledDefaultConfig());
 
-        assertEquals(7, upgraded.getInt("config-version"));
+        assertEquals(8, upgraded.getInt("config-version"));
         assertFalse(upgraded.getBoolean("notifications.pay-sent.sound.enabled"));
         assertEquals("block.note_block.chime", upgraded.getString("notifications.pay-sent.sound.key"));
         assertEquals(1.0, upgraded.getDouble("notifications.pay-sent.sound.volume"));
@@ -348,7 +348,7 @@ class ConfigMigratorTest {
 
         YamlConfiguration upgraded = ConfigMigrator.rewrite(v3, loadBundledDefaultConfig());
 
-        assertEquals(7, upgraded.getInt("config-version"));
+        assertEquals(8, upgraded.getInt("config-version"));
         assertEquals(2, upgraded.getInt("cross-server.refresh-interval-seconds"));
         assertTrue(upgraded.getBoolean("commands.paytoggle.enabled"));
         assertEquals("paytoggle", upgraded.getString("commands.paytoggle.name"));

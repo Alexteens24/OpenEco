@@ -72,6 +72,39 @@ class EconomyOperationsTest {
         ops = buildOps(event -> { });
     }
 
+    @Test
+    void paymentPolicyAppliesAtPreviewAndCommit() {
+        config = configWith(0, 0, null, 2, 0.01, cfg -> {
+            cfg.set("pay.per-currency.test.tax-percent", 10);
+            cfg.set("pay.per-currency.test.max-amount", 5);
+        });
+        assertEquals(TransferPreviewResult.Status.TOO_HIGH, ops.previewTransfer(aliceId, bobId, BigDecimal.TEN).status());
+        assertEquals(PayResult.Status.TOO_HIGH, ops.pay(aliceId, bobId, BigDecimal.TEN).getStatus());
+        assertTrue(logged.isEmpty());
+        assertEquals(new BigDecimal("4.50"), ops.pay(aliceId, bobId, BigDecimal.valueOf(5)).getReceived());
+        config = configWith(0, 0, null, 2, 0.01, cfg -> cfg.set("pay.per-currency.test.enabled", false));
+        assertEquals(PayResult.Status.PAY_DISABLED, ops.pay(aliceId, bobId, BigDecimal.ONE).getStatus());
+        assertEquals(TransferPreviewResult.Status.PAY_DISABLED, ops.previewTransfer(aliceId, bobId, BigDecimal.ONE).status());
+    }
+
+    @Test
+    void cooldownReservationsRespectScopeAndReleaseOnFailure() {
+        var clock = new java.util.concurrent.atomic.AtomicLong(1000);
+        var cooldown = new PaymentCooldowns(clock::get);
+        assertEquals(0, cooldown.reserve(aliceId, "gems", 3000));
+        assertTrue(cooldown.reserve(aliceId, "gems", 3000) > 0);
+        assertTrue(cooldown.reserve(aliceId, "", 0) > 0);
+        assertEquals(0, cooldown.reserve(aliceId, "coins", 1000));
+        cooldown.finish(aliceId, "coins", 1000, false);
+        cooldown.finish(aliceId, "gems", 3000, true);
+        assertEquals(0, cooldown.remaining(aliceId, "coins"));
+        assertEquals(3000, cooldown.remaining(aliceId, ""));
+        clock.addAndGet(3000);
+        assertEquals(0, cooldown.reserve(aliceId, "", 500));
+        cooldown.finish(aliceId, "", 500, true);
+        assertEquals(500, cooldown.remaining(aliceId, "coins"));
+    }
+
     // ── deposit ──────────────────────────────────────────────────────────────
 
     @Test
@@ -527,8 +560,9 @@ class EconomyOperationsTest {
     @Test
     void pay_cooldownBlocksPayBeforeCooldownExpires() {
         config = configWith(0.0, 60, null, 2); // 60 second cooldown
-        ConcurrentHashMap<UUID, Long> cooldownMap = new ConcurrentHashMap<>();
-        cooldownMap.put(aliceId, System.currentTimeMillis()); // just paid now
+        PaymentCooldowns cooldownMap = new PaymentCooldowns(System::currentTimeMillis);
+        cooldownMap.reserve(aliceId, "", 60000);
+        cooldownMap.finish(aliceId, "", 60000, true); // just paid now
         ops = new EconomyOperations(registry, () -> config, cooldownMap, logged::add, event -> { }, ignored -> { }, registry::acquireLease);
 
         PayResult result = ops.pay(aliceId, bobId, new BigDecimal("1.00"));
@@ -617,8 +651,9 @@ class EconomyOperationsTest {
     @Test
     void previewTransfer_reportsCooldownBeforeMutation() {
         config = configWith(0.0, 60, null, 2);
-        ConcurrentHashMap<UUID, Long> cooldownMap = new ConcurrentHashMap<>();
-        cooldownMap.put(aliceId, System.currentTimeMillis());
+        PaymentCooldowns cooldownMap = new PaymentCooldowns(System::currentTimeMillis);
+        cooldownMap.reserve(aliceId, "", 60000);
+        cooldownMap.finish(aliceId, "", 60000, true);
         ops = new EconomyOperations(registry, () -> config, cooldownMap, logged::add, event -> { }, ignored -> { }, registry::acquireLease);
 
         TransferPreviewResult result = ops.previewTransfer(aliceId, bobId, new BigDecimal("1.00"));
@@ -747,8 +782,9 @@ class EconomyOperationsTest {
     @Test
     void directTransfer_bypassesPayTaxAndCooldown() {
         config = configWith(10.0, 60, null, 2, 0.10);
-        ConcurrentHashMap<UUID, Long> cooldownMap = new ConcurrentHashMap<>();
-        cooldownMap.put(aliceId, System.currentTimeMillis());
+        PaymentCooldowns cooldownMap = new PaymentCooldowns(System::currentTimeMillis);
+        cooldownMap.reserve(aliceId, "", 60000);
+        cooldownMap.finish(aliceId, "", 60000, true);
         ops = new EconomyOperations(registry, () -> config, cooldownMap, logged::add, event -> { }, ignored -> { }, registry::acquireLease);
 
         DirectTransferResult result = ops.directTransfer(aliceId, bobId, new BigDecimal("0.05"));
@@ -1010,7 +1046,7 @@ class EconomyOperationsTest {
     // ── helpers ───────────────────────────────────────────────────────────────
 
     private EconomyOperations buildOps(Consumer<Event> listener) {
-        return new EconomyOperations(registry, () -> config, new ConcurrentHashMap<>(),
+        return new EconomyOperations(registry, () -> config, new PaymentCooldowns(System::currentTimeMillis),
                 logged::add, event -> {
                     dispatchedEvents.add(event);
                     listener.accept(event);

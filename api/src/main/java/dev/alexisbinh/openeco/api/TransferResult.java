@@ -28,6 +28,8 @@ public record TransferResult(Status status, BigDecimal sent, BigDecimal received
         ACCOUNT_NOT_FOUND,
         BALANCE_LIMIT,
         CANCELLED,
+        PAY_DISABLED,
+        TOO_HIGH,
         TOO_LOW,
         INVALID_AMOUNT,
         SELF_TRANSFER,

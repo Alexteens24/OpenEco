@@ -247,6 +247,41 @@ class CrossServerDbAuthoritativeIntegrationTest {
     }
 
     @Test
+    void perCurrencyTreasuryAndConcurrentCooldown() throws Exception {
+        var config = dbAuthoritativeConfig(false);
+        config.set("pay.cooldown-scope", "per-currency");
+        config.set("pay.per-currency.gems.tax-destination", "treasury");
+        config.set("pay.per-currency.gems.tax-percent", 10);
+        config.set("pay.per-currency.gems.cooldown-seconds", 60);
+        var repo = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "rules", "openeco");
+        var server = new AccountService(repo, Logger.getAnonymousLogger(), "rules", config, event -> {});
+        UUID alice = UUID.randomUUID();
+        UUID bob = UUID.randomUUID();
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            assertTrue(server.ensureTreasuryAccount());
+            server.createAccountDetailed(alice, "Alice");
+            server.createAccountDetailed(bob, "Bob");
+            assertTrue(server.deposit(alice, "gems", new BigDecimal("100")).transactionSuccess());
+            assertTrue(server.deposit(alice, "openeco", BigDecimal.TEN).transactionSuccess());
+            var barrier = new java.util.concurrent.CyclicBarrier(2);
+            java.util.concurrent.Callable<Boolean> attempt = () -> {
+                barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                return server.pay(alice, bob, "gems", BigDecimal.TEN).isSuccess();
+            };
+            var first = workers.submit(attempt);
+            var second = workers.submit(attempt);
+            assertTrue(first.get() != second.get());
+            assertEquals(0, BigDecimal.valueOf(90).compareTo(server.getBalance(alice, "gems")));
+            assertEquals(0, BigDecimal.valueOf(9).compareTo(server.getBalance(bob, "gems")));
+            assertEquals(0, BigDecimal.ONE.compareTo(server.getBalance(AccountService.TREASURY_ACCOUNT_ID, "gems")));
+            assertTrue(server.pay(alice, bob, "openeco", BigDecimal.ONE).isSuccess());
+        } finally {
+            server.shutdown();
+            repo.close();
+        }
+    }
+
+    @Test
     void concurrentPayWithTreasuryDeltaAndReverseTransfersConserveMoney() throws Exception {
         String dbName = "cross-concurrent";
         JdbcAccountRepository repoA = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), dbName, "openeco");

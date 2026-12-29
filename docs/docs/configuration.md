@@ -1,6 +1,6 @@
 # Configuration
 
-The `config.yml` file lives in `plugins/openeco/`. OpenEco auto-migrates legacy `currency.*` keys into `currencies.*`, `autosave-interval` into `persistence.autosave-interval-seconds`, and `baltop.cache-ttl-seconds` into `baltop.refresh-interval-seconds` on startup and `/eco reload`.
+The `config.yml` file lives in `plugins/openeco/`. OpenEco auto-migrates legacy `currency.*` keys into `currencies.*`, `autosave-interval` into `persistence.autosave-interval-seconds`, and `baltop.cache-ttl-seconds` into `baltop.refresh-interval-seconds` on startup. Use `/eco config check` before reloading. If validation fails, the current settings stay active.
 
 Migration edits your file **in place**: it only retires the settings it replaces and adds the keys an upgrade introduced. Your own ordering, custom keys and comments are never rewritten, and the file is not saved at all when no key was added. A key named `currency` below the top level belongs to another plugin and is left alone — only the root `currency` section is migrated.
 
@@ -176,6 +176,18 @@ Ignored unless lazy mode and lazy cache retention are both enabled.
 
 <ConfigGroup name="pay">
 
+<ConfigProperty name="enabled" value="true" type="boolean">
+Set to `false` to disable player payments in all currencies. Vault deposits, admin grants and direct transfers still work.
+</ConfigProperty>
+
+<ConfigProperty name="max-amount" value="0" type="number">
+Inclusive limit per payment, before tax and after rounding to currency precision. Zero removes the limit.
+</ConfigProperty>
+
+<ConfigProperty name="cooldown-scope" value="global" type="string">
+With `global`, the last successful payment determines the wait across all currencies. Use `per-currency` for separate timers. Timers apply on the current backend and survive configuration reloads. Restarting the backend clears them.
+</ConfigProperty>
+
 <ConfigProperty name="cooldown-seconds" value="0" type="number">
 Cooldown between `/pay` uses in seconds. `0` disables cooldown.
 </ConfigProperty>
@@ -205,6 +217,23 @@ Minimum amount per `/pay` transaction. `0` means no minimum.
 </ConfigProperty>
 
 <ConfigGroup name="per-currency.&lt;currency-id&gt;">
+
+Each currency inherits omitted fields from `pay`. You can override `enabled`, `max-amount`, `cooldown-seconds`, `tax-percent`, `tax-destination`, `min-amount` and `confirm-above`. A global `enabled: false` takes precedence. If payment rules change while a confirmation is open, review the new preview before paying.
+
+```yaml
+pay:
+  cooldown-scope: per-currency
+  per-currency:
+    gems:
+      max-amount: 100
+      cooldown-seconds: 30
+      tax-percent: 5
+      tax-destination: treasury
+    tokens:
+      enabled: false
+```
+
+Define both currency IDs before using this example.
 
 <ConfigProperty name="min-amount" value="(inherits pay.min-amount)" type="number">
 Optional per-currency minimum amount for `/pay` (currency ID matching is case-insensitive). Set to `0` to disable the minimum for this currency even when the global `pay.min-amount` is greater than `0`.
