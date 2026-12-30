@@ -18,6 +18,7 @@ on:
   push:
     branches:
       - main
+      - 'dev/**'
   pull_request:
   workflow_dispatch:
 
@@ -73,7 +74,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: openeco-jars
+          name: ${{ startsWith(github.ref, 'refs/heads/dev/') && format('openeco-nightly-{0}-{1}', github.run_number, github.run_attempt) || 'openeco-jars' }}
           path: |
             build/libs/*.jar
             !build/libs/*-plain.jar
