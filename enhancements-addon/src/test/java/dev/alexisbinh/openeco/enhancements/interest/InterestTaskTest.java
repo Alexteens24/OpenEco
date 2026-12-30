@@ -37,6 +37,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -58,6 +59,9 @@ class InterestTaskTest {
     @Mock
     private JavaPlugin plugin;
 
+    @Mock
+    private Logger logger;
+
     private YamlConfiguration config;
     private UUID accountId;
     private InterestTask task;
@@ -73,7 +77,7 @@ class InterestTaskTest {
         accountId = UUID.randomUUID();
 
         when(plugin.getConfig()).thenReturn(config);
-        when(plugin.getLogger()).thenReturn(Logger.getLogger("interest-test"));
+        when(plugin.getLogger()).thenReturn(logger);
         lenient().when(api.getRules()).thenReturn(new EconomyRulesSnapshot(
                 new CurrencyInfo("coins", "coin", "coins", 2, BigDecimal.ZERO, null),
                 0,
@@ -103,11 +107,34 @@ class InterestTaskTest {
         task.run();
 
         verify(api).deposit(accountId, "coins", new BigDecimal("5.00"), "interest");
+        verify(logger).log(Level.INFO, "[Interest] Cycle complete — credited: 1, skipped/error: 0");
         verify(api, never()).logCustomTransaction(
             eq(accountId),
             any(BigDecimal.class),
             any(TransactionKind.class),
             any(TransactionMetadata.class));
+    }
+
+    @Test
+    void cycleWithNoOnlinePlayersLogsAtFine() {
+        config.set("interest.online-only", true);
+        Server server = mock(Server.class);
+        doReturn(List.of()).when(server).getOnlinePlayers();
+        when(plugin.getServer()).thenReturn(server);
+
+        task.run();
+
+        verify(logger).log(Level.FINE, "[Interest] Cycle complete — credited: 0, skipped/error: 0");
+    }
+
+    @Test
+    void cycleWithAnAccountErrorLogsAtInfoEvenWithoutCredits() {
+        when(api.getBalance(accountId, "coins")).thenThrow(new IllegalStateException("Balance unavailable"));
+
+        task.run();
+
+        verify(logger).warning("[Interest] Error processing account " + accountId + ": Balance unavailable");
+        verify(logger).log(Level.INFO, "[Interest] Cycle complete — credited: 0, skipped/error: 1");
     }
 
     @Test

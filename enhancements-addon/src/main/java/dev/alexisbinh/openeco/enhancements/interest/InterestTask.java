@@ -37,6 +37,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
@@ -148,7 +149,11 @@ public class InterestTask implements Runnable {
                 log.warning("[Interest] Interrupted while waiting for interest payouts.");
             }
         }
-        log.info("[Interest] Cycle complete — credited: " + credited.get() + ", skipped/error: " + skipped.get());
+        int creditedCount = credited.get();
+        int skippedCount = skipped.get();
+        Level summaryLevel = creditedCount == 0 && skippedCount == 0 ? Level.FINE : Level.INFO;
+        log.log(summaryLevel, "[Interest] Cycle complete — credited: " + creditedCount
+                + ", skipped/error: " + skippedCount);
     }
 
     private Collection<UUID> resolveTargetAccounts(boolean onlineOnly) {
