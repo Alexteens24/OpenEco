@@ -37,10 +37,24 @@ public final class OpenEcoMigratorPlugin extends JavaPlugin {
         }
 
         OpenEcoApi api = rsp.getProvider();
+        boolean audit = getConfig().getBoolean("currency-audit.enabled");
+        if (audit) {
+            try {
+                api.getCommandInfo("openecomigrate");
+            } catch (UnsupportedOperationException | LinkageError unavailable) {
+                getLogger().warning("Update OpenEco to enable currency audit.");
+                audit = false;
+            }
+        }
+        if (audit) {
+            getLifecycleManager().registerEventHandler(io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents.COMMANDS,
+                    event -> event.registrar().register("currencyaudit", new CurrencyAuditCommand(this, api)));
+        }
+
         String currencyId = getConfig().getString("target-currency", "openeco");
         if (!api.hasCurrency(currencyId)) {
-            getLogger().severe("Target currency '" + currencyId + "' is not configured in OpenEco.");
-            getServer().getPluginManager().disablePlugin(this);
+            getLogger().severe("Target currency '" + currencyId + "' is not configured in OpenEco. Player imports are disabled.");
+            if (!audit) getServer().getPluginManager().disablePlugin(this);
             return;
         }
 

@@ -25,3 +25,7 @@ paths:
   tne-database: ""
   playerpoints-data: ""
   playerpoints-database: ""
+
+# Audit stored currency ids without changing balances or history.
+currency-audit:
+  enabled: false

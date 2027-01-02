@@ -2,6 +2,7 @@
 .noop/
 .vscode/
 .github/java-upgrade/
+/tasks/
 build/
 **/build/
 

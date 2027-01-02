@@ -97,6 +97,29 @@ public final class CommandConfigurator {
         }
     }
 
+    public static void review(ConfigurationSection config, java.util.function.Consumer<String> warning) {
+        var section = config.getConfigurationSection("commands");
+        if (section == null) return;
+        var labels = new java.util.HashMap<String, String>();
+        var log = new Logger(null, null) {
+            @Override public void warning(String message) {
+                int index = message.indexOf(" in commands.");
+                if (index >= 0) warning.accept("Invalid command label" + message.substring(index));
+            }
+        };
+        resolvePrefix(section, "openeco", log);
+        for (String id : new java.util.TreeSet<>(DEFAULT_ALIASES.keySet())) {
+            Spec spec = resolve(section.getConfigurationSection(id), id, DEFAULT_ALIASES.get(id), log);
+            if (!spec.enabled()) continue;
+            List<String> names = new ArrayList<>(spec.aliases());
+            names.add(spec.name());
+            for (String name : names) {
+                String other = labels.putIfAbsent(name, id);
+                if (other != null) warning.accept("Command label /" + name + " is shared by " + other + " and " + id);
+            }
+        }
+    }
+
     static Spec resolve(ConfigurationSection section, String id, List<String> defaultAliases, Logger log) {
         if (section == null) {
             return new Spec(true, id, defaultAliases);
@@ -131,7 +154,7 @@ public final class CommandConfigurator {
             label = label.substring(1);
         }
         if (!VALID_LABEL.matcher(label).matches()) {
-            log.warning("Ignoring invalid value '" + raw + "' in " + path
+            log.warning("Ignoring invalid command label in " + path
                     + ": use only letters, digits, '_' and '-'.");
             return null;
         }

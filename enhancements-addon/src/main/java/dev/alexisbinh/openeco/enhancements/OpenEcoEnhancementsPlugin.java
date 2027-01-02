@@ -37,6 +37,7 @@ public class OpenEcoEnhancementsPlugin extends JavaPlugin {
 
     private OpenEcoApi api;
     private ScheduledTask interestTask;
+    private ScheduledTask alertTask;
 
     @Override
     public void onEnable() {
@@ -80,11 +81,94 @@ public class OpenEcoEnhancementsPlugin extends JavaPlugin {
             getLogger().info("Currency exchange enabled.");
         }
 
+        enableOptionalFeatures();
         getLogger().info("OpenEcoEnhancements enabled.");
+    }
+
+    private void enableOptionalFeatures() {
+        boolean alerts = getConfig().getBoolean("alerts.treasury-fallback")
+                || getConfig().getBoolean("alerts.large-transfers.enabled");
+        boolean commands = java.util.stream.Stream.of("wallet", "pay-preview", "pay-rules", "transactions", "admin-reason")
+                .anyMatch(feature -> getConfig().getBoolean(feature + ".enabled"));
+        if (!commands && !alerts && !getConfig().getBoolean("placeholders.enabled")) return;
+        try {
+            api.getCommandInfo("eco");
+        } catch (UnsupportedOperationException | LinkageError unavailable) {
+            getLogger().warning("Update OpenEco to enable the new Enhancements modules.");
+            return;
+        }
+        if (commands) registerOptionalCommands();
+        registerProviders();
+        if (alerts) startAlerts();
+    }
+
+    private void startAlerts() {
+        var listener = new AlertListener(this, api);
+        getServer().getPluginManager().registerEvents(listener, this);
+        alertTask = getServer().getGlobalRegionScheduler().runAtFixedRate(this, task -> listener.flush(), 200, 200);
+    }
+
+    private void registerProviders() {
+        var services = getServer().getServicesManager();
+        if (getConfig().getBoolean("placeholders.enabled")) {
+            services.register(dev.alexisbinh.openeco.api.PaymentPlaceholderProvider.class,
+                    new EnhancementPlaceholders(this, api), this, org.bukkit.plugin.ServicePriority.Normal);
+        }
+        if (getConfig().getBoolean("transactions.enabled")) {
+            services.register(dev.alexisbinh.openeco.api.OfflineHistoryLinkProvider.class, (player, since, until) -> {
+                if (!player.hasPermission("openeco.command.history")
+                        || !player.hasPermission("openeco.enhancements.transactions")
+                        || api.getCommandInfo("history").isEmpty()) return null;
+                var query = new HistoryQuery("self", null, true, 1,
+                        dev.alexisbinh.openeco.api.TransactionKind.PAY_RECEIVED, since, until);
+                return net.kyori.adventure.text.Component.text("[View received payments]")
+                        .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand(query.command(1)));
+            }, this, org.bukkit.plugin.ServicePriority.Normal);
+        }
+    }
+
+    private void registerOptionalCommands() {
+        var wallet = new WalletCommand(api, getConfig().getBoolean("wallet.hide-zero-balances", true));
+        var payments = new PaymentCommands(api);
+        var adjustments = new EcoAdjustCommand(api);
+        var history = new TransactionsCommand(api, getConfig().getInt("transactions.page-size", 10));
+        getLifecycleManager().registerEventHandler(io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents.COMMANDS,
+                event -> {
+                    registerOptional(event.registrar(), "wallet", "wallet", "balance", wallet::run);
+                    registerOptional(event.registrar(), "pay-preview", "paypreview", "pay", payments::preview);
+                    registerOptional(event.registrar(), "pay-rules", "payrules", "pay", payments::rules);
+                    registerOptional(event.registrar(), "transactions", "transactions", "history", history::run);
+                    registerOptional(event.registrar(), "admin-reason", "ecoadjust", "eco", adjustments::run);
+                });
+    }
+
+    private void registerOptional(io.papermc.paper.command.brigadier.Commands commands,
+                                  String feature, String name, String coreCommand,
+                                  AddonCommandRunner.Handler handler) {
+        if (!getConfig().getBoolean(feature + ".enabled")) return;
+        commands.register(name, new AddonCommandRunner(this,
+                sender -> sender.hasPermission("openeco.enhancements." + name)
+                        && (sender.hasPermission("openeco.command." + coreCommand)
+                            || name.equals("transactions") && AddonCommandRunner.mayViewOthers(sender)
+                            || name.equals("ecoadjust") && java.util.stream.Stream.of("give", "take", "set", "reset")
+                                      .anyMatch(operation -> sender.hasPermission("openeco.command.eco." + operation)))
+                        && api.getCommandInfo(coreCommand).isPresent(), handler, completionOptions(name),
+                getConfig().getString("messages." + feature + ".title")));
+    }
+
+    private List<String> completionOptions(String command) {
+        return switch (command) {
+            case "payrules" -> api.getCurrencies().stream().map(dev.alexisbinh.openeco.api.CurrencyInfo::id).toList();
+            case "transactions" -> List.of("self", "--all-currencies");
+            case "ecoadjust" -> List.of("give", "take", "set", "reset");
+            default -> List.of();
+        };
     }
 
     @Override
     public void onDisable() {
+        getServer().getServicesManager().unregisterAll(this);
+        if (alertTask != null) alertTask.cancel();
         if (interestTask != null) {
             interestTask.cancel();
         }

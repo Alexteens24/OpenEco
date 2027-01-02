@@ -1037,7 +1037,8 @@ public class JdbcAccountRepository implements AccountRepository {
         return withTransactionRetry(conn -> {
             Map<UUID, LockedAccount> locked = lockAccounts(conn, List.of(request.accountId()));
             LockedAccount account = locked.get(request.accountId());
-            if (account == null) {
+            if (account == null || request.expectedName() != null
+                    && !request.expectedName().equalsIgnoreCase(account.name())) {
                 return new BalanceMutationResult(Status.ACCOUNT_NOT_FOUND, request.amount(),
                         BigDecimal.ZERO, BigDecimal.ZERO, 0L, 0L);
             }
@@ -1069,7 +1070,7 @@ public class JdbcAccountRepository implements AccountRepository {
             updateAccountAfterMutation(conn, request.accountId(), request.currencyId(), after, now, nextVersion);
             insertTransactionOnConnection(conn, new TransactionEntry(
                     request.transactionType(), null, request.accountId(), request.amount(), before, after,
-                    now, request.source(), null, request.currencyId()));
+                    now, request.source(), request.note(), request.currencyId()));
             return new BalanceMutationResult(Status.SUCCESS, request.amount(), before, after, nextVersion, now);
         });
     }
@@ -1346,6 +1347,12 @@ public class JdbcAccountRepository implements AccountRepository {
 
     @Override
     public AccountStateOutcome executeDelete(UUID accountId, boolean allowSystemAccount) throws SQLException {
+        return executeDelete(accountId, allowSystemAccount, null);
+    }
+
+    @Override
+    public AccountStateOutcome executeDelete(UUID accountId, boolean allowSystemAccount,
+                                             @Nullable AccountRecord expected) throws SQLException {
         return withTransactionRetry(conn -> {
             Map<UUID, LockedAccount> locked = lockAccounts(conn, List.of(accountId));
             LockedAccount account = locked.get(accountId);
@@ -1354,6 +1361,12 @@ public class JdbcAccountRepository implements AccountRepository {
             }
             if (account.systemAccount() && !allowSystemAccount) {
                 return new AccountStateOutcome(Status.PROTECTED, account.version(), account.updatedAt());
+            }
+            if (expected != null && (account.createdAt() != expected.getCreatedAt()
+                    || account.version() != expected.getVersion() || !account.name().equals(expected.getLastKnownName())
+                    || account.frozen() != expected.isFrozen() || account.payBlocked() != expected.isPayBlocked()
+                    || !hasExpectedBalances(conn, expected))) {
+                return new AccountStateOutcome(Status.CONFLICT, account.version(), account.updatedAt());
             }
             try (PreparedStatement deleteTx = conn.prepareStatement("DELETE FROM transactions WHERE target_id=?");
                  PreparedStatement deleteBal = conn.prepareStatement("DELETE FROM account_balances WHERE account_id=?");
@@ -1367,6 +1380,25 @@ public class JdbcAccountRepository implements AccountRepository {
             }
             return new AccountStateOutcome(Status.SUCCESS, account.version(), account.updatedAt());
         });
+    }
+
+    private static boolean hasExpectedBalances(Connection conn, AccountRecord expected) throws SQLException {
+        var expectedBalances = new HashMap<String, BigDecimal>();
+        expected.getBalancesSnapshot().forEach((currency, balance) -> {
+            if (balance.signum() != 0) expectedBalances.put(normalizeCurrencyLookupKey(currency), balance);
+        });
+        try (var select = conn.prepareStatement("SELECT currency_id,balance FROM account_balances WHERE account_id=?")) {
+            select.setString(1, expected.getId().toString());
+            try (var rows = select.executeQuery()) {
+                while (rows.next()) {
+                    BigDecimal stored = rows.getBigDecimal("balance");
+                    if (stored.signum() == 0) continue;
+                    var balance = expectedBalances.remove(normalizeCurrencyLookupKey(rows.getString("currency_id")));
+                    if (balance == null || balance.compareTo(stored) != 0) return false;
+                }
+            }
+        }
+        return expectedBalances.isEmpty();
     }
 
     @FunctionalInterface
@@ -1428,7 +1460,7 @@ public class JdbcAccountRepository implements AccountRepository {
             return Map.of();
         }
         String placeholders = String.join(",", Collections.nCopies(sortedIds.size(), "?"));
-        String sql = "SELECT id,name,updated_at,frozen,is_system,pay_blocked,version FROM accounts WHERE id IN ("
+        String sql = "SELECT id,name,created_at,updated_at,frozen,is_system,pay_blocked,version FROM accounts WHERE id IN ("
                 + placeholders + ") ORDER BY id"
                 + (dialect.supportsSelectForUpdate() ? " FOR UPDATE" : "");
         Map<UUID, LockedAccount> result = new HashMap<>();
@@ -1442,6 +1474,7 @@ public class JdbcAccountRepository implements AccountRepository {
                     result.put(id, new LockedAccount(
                             id,
                             rs.getString("name"),
+                            rs.getLong("created_at"),
                             rs.getLong("updated_at"),
                             rs.getBoolean("frozen"),
                             rs.getBoolean("is_system"),
@@ -1702,7 +1735,7 @@ public class JdbcAccountRepository implements AccountRepository {
     }
 
     private record LockedAccount(
-            UUID id, String name, long updatedAt, boolean frozen, boolean systemAccount,
+            UUID id, String name, long createdAt, long updatedAt, boolean frozen, boolean systemAccount,
             boolean payBlocked, long version) {}
 
     private record LockedBalance(@Nullable String storedCurrencyId, BigDecimal balance) {}
@@ -2268,6 +2301,98 @@ public class JdbcAccountRepository implements AccountRepository {
                     "DELETE FROM transactions WHERE ts <= ?")) {
                 delete.setLong(1, maxChunkTs);
                 return delete.executeUpdate();
+            }
+        }
+    }
+
+    @Override
+    public dev.alexisbinh.openeco.api.CurrencyAuditReport auditCurrencyIds(String oldId, String newId)
+            throws SQLException {
+        try (Connection conn = dataSource.getConnection()) {
+            switch (dialect) {
+                case H2 -> conn.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+                case MYSQL, MARIADB, POSTGRESQL ->
+                        conn.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                case SQLITE -> { }
+            }
+            conn.setAutoCommit(false);
+            // Hikari restores connection settings and rolls back an unfinished read transaction on close.
+            var report = readCurrencyAudit(conn, oldId, newId);
+            conn.commit();
+            return report;
+        }
+    }
+
+    private dev.alexisbinh.openeco.api.CurrencyAuditReport readCurrencyAudit(
+            Connection conn, String oldId, String newId) throws SQLException {
+        String matching = """
+                FROM account_balances
+                WHERE LOWER(TRIM(currency_id)) IN (?, ?)
+                GROUP BY account_id
+                HAVING COUNT(DISTINCT LOWER(TRIM(currency_id))) = 2
+                """;
+        long conflictCount;
+        try (var count = conn.prepareStatement("SELECT COUNT(*) FROM (SELECT account_id " + matching + ") conflicts")) {
+            count.setString(1, oldId);
+            count.setString(2, newId);
+            count.setQueryTimeout(10);
+            try (var rows = count.executeQuery()) {
+                rows.next();
+                conflictCount = rows.getLong(1);
+            }
+        }
+        List<UUID> sample = new ArrayList<>();
+        if (conflictCount > 0) {
+            try (var query = conn.prepareStatement("SELECT account_id " + matching + " ORDER BY account_id LIMIT 10")) {
+                query.setString(1, oldId);
+                query.setString(2, newId);
+                query.setQueryTimeout(10);
+                try (var rows = query.executeQuery()) {
+                    while (rows.next()) sample.add(UUID.fromString(rows.getString(1)));
+                }
+            }
+        }
+        return new dev.alexisbinh.openeco.api.CurrencyAuditReport(auditCurrency(conn, oldId),
+                auditCurrency(conn, newId), conflictCount, sample, auditHistoryCount(conn, null));
+    }
+
+    private dev.alexisbinh.openeco.api.CurrencyAuditReport.CurrencyStats auditCurrency(
+            Connection conn, String id) throws SQLException {
+        // MySQL and MariaDB commonly use case-insensitive, space-padding collations.
+        String normalized = switch (dialect) {
+            case MYSQL, MARIADB -> "CAST(normalized_currency_id AS BINARY)";
+            default -> "normalized_currency_id";
+        };
+        long historyRows = auditHistoryCount(conn, id);
+        try (var query = conn.prepareStatement("""
+                SELECT COUNT(DISTINCT account_id), COUNT(*), COALESCE(SUM(balance), 0),
+                       COALESCE(SUM(CASE WHEN normalized_currency_id IS NULL OR %s <> ?
+                                     THEN 1 ELSE 0 END), 0)
+                FROM account_balances WHERE LOWER(TRIM(currency_id)) = ?
+                """.formatted(normalized))) {
+            query.setString(1, id);
+            query.setString(2, id);
+            query.setQueryTimeout(10);
+            try (var rows = query.executeQuery()) {
+                rows.next();
+                long accounts = rows.getLong(1);
+                long balances = rows.getLong(2);
+                var sum = rows.getBigDecimal(3);
+                long malformed = rows.getLong(4);
+                return new dev.alexisbinh.openeco.api.CurrencyAuditReport.CurrencyStats(id, accounts, balances,
+                        sum, historyRows, malformed);
+            }
+        }
+    }
+
+    private static long auditHistoryCount(Connection conn, @Nullable String id) throws SQLException {
+        String condition = id == null ? "currency_id IS NULL OR TRIM(currency_id) = ''" : "LOWER(TRIM(currency_id)) = ?";
+        try (var query = conn.prepareStatement("SELECT COUNT(*) FROM transactions WHERE " + condition)) {
+            if (id != null) query.setString(1, id);
+            query.setQueryTimeout(10);
+            try (var rows = query.executeQuery()) {
+                rows.next();
+                return rows.getLong(1);
             }
         }
     }

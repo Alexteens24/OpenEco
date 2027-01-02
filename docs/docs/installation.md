@@ -127,3 +127,13 @@ See [Migration](/docs/migration) for supported sources and workflows.
 | Cross-server balances stale | `cross-server.enabled` not set on all backends, or proxy addon missing |
 
 For deeper operational guidance, see [Production guide](/docs/production) and [Technical notes](/docs/technical).
+
+
+## Upgrading to OpenEco 1.9
+
+Back up the database, plugin configuration and current JARs. Upgrade OpenEco before its addons. Start the server on a copy of your data and run `/eco config diff` before applying your configuration changes.
+
+- Payments that would credit the recipient zero after rounding are now declined. Review currencies taxed at 100% and currencies with low precision before rollout.
+- In-game account deletion now requires confirmation. Existing console and RCON automation keeps its default behavior. Enable `admin.confirm-console-delete` to require confirmation there too.
+- Balance adjustment reasons are visible to the account owner and staff who can read the account history. Keep private staff notes in your moderation tools.
+- Enable the new addon modules individually after checking the core features. If you need to roll back, use the backed-up matching JARs and settings. Restore from a data backup to recover deleted accounts or history.

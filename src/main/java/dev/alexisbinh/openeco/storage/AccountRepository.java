@@ -243,6 +243,17 @@ public interface AccountRepository extends TransactionRepository {
         throw new UnsupportedOperationException("DB-authoritative mutations are not supported by this repository");
     }
 
+    default dev.alexisbinh.openeco.api.CurrencyAuditReport auditCurrencyIds(String oldId, String newId)
+            throws SQLException {
+        throw new UnsupportedOperationException("Currency audit is unavailable");
+    }
+
+    default AccountStateOutcome executeDelete(UUID accountId, boolean allowSystemAccount,
+                                              AccountRecord expected) throws SQLException {
+        if (expected != null) throw new UnsupportedOperationException("Guarded delete unavailable");
+        return executeDelete(accountId, allowSystemAccount);
+    }
+
     default AccountStateOutcome executeDelete(UUID accountId, boolean allowSystemAccount) throws SQLException {
         throw new UnsupportedOperationException("DB-authoritative mutations are not supported by this repository");
     }

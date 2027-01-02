@@ -193,3 +193,15 @@ public final class ShopBridge extends JavaPlugin {
 ```
 
 For full method signatures, result status enums, and validation rules, see the `api` module source and Javadoc in the repository.
+
+
+## OpenEco 1.9 addon APIs
+
+- `getBalances` returns a snapshot by currency for an existing account. `getCommandInfo` returns the namespaced label of an enabled core command.
+- `getPaymentRules` reports effective settings for one currency. `isPayBlocked` reports whether an account rejects incoming payments. `getPayCooldownRemaining` measures milliseconds on the current backend.
+- `previewPayment` accepts a player name and a command amount with numeric suffixes. Its result does not consume confirmation or account for listeners that cancel payment.
+- `getHistoryAllCurrencies` supports time and transaction type filters across all currencies. Use the existing history overload for one currency.
+- `adjustBalance` attaches `TransactionMetadata` to the balance mutation. Use the named overload when a command targets a player by name.
+- `TreasuryFallbackEvent` reports a successful payment whose treasury tax was burned. `auditCurrencyIds` summarizes persisted data and never changes a currency ID.
+
+Run cold data reads off the tick thread. Send player replies through the entity scheduler and use Paper's lifecycle event for addon command registration. [Paper scheduling](https://docs.papermc.io/paper/dev/folia-support/#schedulers) · [Paper command registration](https://docs.papermc.io/paper/dev/command-api/basics/registration/)

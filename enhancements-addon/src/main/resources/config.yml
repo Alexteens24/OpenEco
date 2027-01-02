@@ -115,3 +115,32 @@ exchange:
     invalid-amount: "<red>Invalid amount."
     cancelled: "<red>Another plugin blocked this exchange."
     failed: "<red>Exchange failed."
+
+
+# Optional command modules
+dialogs:
+  enabled: true
+wallet:
+  enabled: false
+  hide-zero-balances: true
+pay-preview:
+  enabled: false
+pay-rules:
+  enabled: false
+transactions:
+  enabled: false
+  page-size: 10
+admin-reason:
+  enabled: false
+placeholders:
+  enabled: false
+alerts:
+  treasury-fallback: false
+  large-transfers:
+    enabled: false
+    threshold: 1000000
+    per-currency: {}
+  log-to-console: true
+
+# Optional title templates. <title> inserts the command result title.
+messages: {}

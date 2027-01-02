@@ -85,6 +85,17 @@ public class PayCommand implements TabExecutor {
             messages.send(payer, "no-permission");
             return true;
         }
+        if (args.length == 2 && args[0].equalsIgnoreCase("--cancel")) {
+            var pending = pendingConfirmations.get(payer.getUniqueId());
+            if (pending != null && pending.token().toString().equals(args[1])
+                    && pendingConfirmations.remove(payer.getUniqueId(), pending)
+                    && pending.expiresAt() > System.currentTimeMillis()) {
+                messages.sendOrDefault(payer, "pay-confirm-cancelled", "<yellow>Payment cancelled.");
+            } else {
+                messages.send(payer, "pay-confirm-expired");
+            }
+            return true;
+        }
         boolean clicked = args.length == 4 && args[3].startsWith("confirm-");
         if (args.length < 2 || args.length > 3 && !clicked) {
             messages.sendOrDefault(payer, "pay-usage",
@@ -162,37 +173,50 @@ public class PayCommand implements TabExecutor {
                 return;
             }
             dispatchPlayerReply(payer, () -> {
+                if (plugin != null && !payer.isOnline()) return;
                 if (!preview.isAllowed()) {
                     sendPreviewFailure(payer, target, currencyId, preview);
                     return;
                 }
                 long now = System.currentTimeMillis();
-                pendingConfirmations.entrySet().removeIf(entry -> entry.getValue().expiresAt() < now);
+                pendingConfirmations.entrySet().removeIf(entry -> !entry.getKey().equals(payerId)
+                        && entry.getValue().expiresAt() <= now);
                 UUID token = UUID.randomUUID();
-                pendingConfirmations.put(payerId, new PendingConfirmation(
-                        target.getId(), currencyId, confirmAmount, now + rules.timeoutMs(), token, rules));
+                var next = new PendingConfirmation(
+                        target.getId(), currencyId, confirmAmount, now + rules.timeoutMs(), token, rules);
+                boolean installed = pending == null
+                        ? pendingConfirmations.putIfAbsent(payerId, next) == null
+                        : pendingConfirmations.replace(payerId, pending, next);
+                if (!installed) return;
                 String clickCommand = CommandRefs.runCommand(plugin, command.getName(),
                         target.getLastKnownName(), amount.toPlainString(), currencyId, "confirm-" + token);
+                String cancelCommand = CommandRefs.runCommand(plugin, command.getName(), "--cancel", token.toString());
                 long timeoutSeconds = Math.max(1L, rules.timeoutMs() / 1000L);
                 if (uiRouter != null && uiRouter.showPayConfirmation(payer, confirmPanel(
-                        target.getLastKnownName(), currencyId, preview, timeoutSeconds, clickCommand))) {
+                        target.getLastKnownName(), currencyId, preview, timeoutSeconds, clickCommand, cancelCommand))) {
                     return;
                 }
 
                 Component confirm = Component.text("[Confirm]", NamedTextColor.GREEN, TextDecoration.BOLD)
                         .clickEvent(ClickEvent.runCommand(clickCommand))
                         .hoverEvent(HoverEvent.showText(Component.text("Click to confirm this payment")));
+                Component cancel = Component.text("[Cancel]", NamedTextColor.RED)
+                        .clickEvent(ClickEvent.runCommand(cancelCommand));
+                boolean separateCancel = messages.templateContains("pay-confirm-required", "<cancel>");
                 messages.send(payer, "pay-confirm-required",
                         Placeholder.unparsed("player", target.getLastKnownName()),
                         Placeholder.unparsed("amount", service.format(preview.sent(), currencyId)),
                         Placeholder.unparsed("received", service.format(preview.received(), currencyId)),
                         Placeholder.unparsed("seconds", String.valueOf(timeoutSeconds)),
-                        Placeholder.component("confirm", confirm));
+                        Placeholder.component("confirm", separateCancel ? confirm
+                                : confirm.append(Component.space()).append(cancel)),
+                        Placeholder.component("cancel", cancel));
             });
             return;
         }
 
-        PayResult result = service.payNamedRecipient(payer.getUniqueId(), target, currencyId, amount, bypassPayToggle, rules);
+        PayResult result = service.payNamedRecipient(payerId, target.getId(), recipientName, currencyId,
+                amount, bypassPayToggle, rules);
         dispatchPlayerReply(payer, () -> sendPaymentResult(payer, target, currencyId, result));
         if (result.isSuccess()) {
             Player onlineTarget = payer.getServer().getPlayer(target.getId());
@@ -206,6 +230,10 @@ public class PayCommand implements TabExecutor {
                 });
             }
         }
+    }
+
+    public void clearPending(UUID playerId) {
+        pendingConfirmations.remove(playerId);
     }
 
     private void playPayReceivedSound(Player recipient) {
@@ -230,6 +258,8 @@ public class PayCommand implements TabExecutor {
             case INSUFFICIENT_FUNDS -> messages.send(payer, "insufficient-funds");
             case PAY_DISABLED -> messages.send(payer, "pay-disabled");
             case TOO_HIGH -> messages.send(payer, "pay-too-high");
+            case ZERO_RECEIVED -> messages.sendOrDefault(payer, "pay-zero-received",
+                    "<red>Tax would leave the recipient with nothing. Increase the amount or contact an administrator.");
             case TOO_LOW            -> messages.send(payer, "pay-too-low",
                 Placeholder.unparsed("min", service.format(result.getMinimumAmount(), currencyId)));
             case CANCELLED          -> messages.send(payer, "pay-cancelled");
@@ -259,7 +289,7 @@ public class PayCommand implements TabExecutor {
     }
 
     private void runMutation(CommandSender sender, Runnable action) {
-        if (plugin == null || !service.isDbAuthoritativeCrossServerEnabled() || !plugin.getServer().isPrimaryThread()) {
+        if (plugin == null || !service.isDbAuthoritativeCrossServerEnabled()) {
             action.run();
             return;
         }
@@ -294,6 +324,8 @@ public class PayCommand implements TabExecutor {
             case SELF_TRANSFER -> messages.send(payer, "self-pay");
             case PAY_DISABLED -> messages.send(payer, "pay-disabled");
             case TOO_HIGH -> messages.send(payer, "pay-too-high");
+            case ZERO_RECEIVED -> messages.sendOrDefault(payer, "pay-zero-received",
+                    "<red>Tax would leave the recipient with nothing. Increase the amount or contact an administrator.");
             case TOO_LOW -> messages.send(payer, "pay-too-low", Placeholder.unparsed("min",
                     service.format(preview.minimumAmount() != null ? preview.minimumAmount() : BigDecimal.ZERO,
                             currencyId)));
@@ -316,7 +348,7 @@ public class PayCommand implements TabExecutor {
 
     private PayConfirmPanel confirmPanel(String targetName, String currencyId,
                                          TransferPreviewResult preview, long timeoutSeconds,
-                                         String clickCommand) {
+                                         String clickCommand, String cancelCommand) {
         return new PayConfirmPanel(
                 messages.getOrDefault("dialog-pay-title", "<gold><bold>Confirm Payment</bold></gold>"),
                 messages.getOrDefault("pay-confirm-dialog",
@@ -330,7 +362,7 @@ public class PayCommand implements TabExecutor {
                 new NavButton(messages.getOrDefault("dialog-confirm", "<green>Confirm"),
                         messages.getOrNull("dialog-confirm-tooltip"), clickCommand),
                 new NavButton(messages.getOrDefault("dialog-cancel", "<red>Cancel"),
-                        messages.getOrNull("dialog-cancel-tooltip"), null));
+                        messages.getOrNull("dialog-cancel-tooltip"), cancelCommand));
     }
 
     @Override

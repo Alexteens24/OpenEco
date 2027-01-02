@@ -38,8 +38,129 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
 
     private final AccountService service;
 
+    private final java.util.function.Function<String, Optional<String>> commands;
+
     public OpenEcoApiImpl(AccountService service) {
+        this(service, ignored -> Optional.empty());
+    }
+
+    public OpenEcoApiImpl(AccountService service, java.util.function.Function<String, Optional<String>> commands) {
         this.service = service;
+        this.commands = commands;
+    }
+
+    @Override
+    public Optional<Map<String, BigDecimal>> getBalances(UUID accountId) {
+        return service.getAccount(requireAccountId(accountId)).map(record -> {
+            var balances = new java.util.LinkedHashMap<String, BigDecimal>();
+            var snapshot = record.snapshot();
+            for (CurrencyInfo currency : getCurrencies()) balances.put(currency.id(), snapshot.getBalance(currency.id()));
+            return java.util.Collections.unmodifiableMap(balances);
+        });
+    }
+
+    @Override
+    public Optional<String> getCommandInfo(String commandId) {
+        return commands.apply(commandId);
+    }
+
+    @Override
+    public PaymentRulesSnapshot getPaymentRules(String currencyId) {
+        var id = requireKnownCurrency(currencyId);
+        var rule = service.getPaymentRules(id);
+        return new PaymentRulesSnapshot(id, rule.enabled(), rule.minAmount(), rule.maxAmount(), rule.taxPercent(),
+                rule.destination().name().toLowerCase(java.util.Locale.ROOT), rule.cooldownMs(),
+                rule.separateCooldown(), rule.confirmAbove(), rule.digits(), rule.timeoutMs());
+    }
+
+    @Override
+    public Optional<Boolean> isPayBlocked(UUID accountId) {
+        return service.getAccount(requireAccountId(accountId)).map(dev.alexisbinh.openeco.model.AccountRecord::isPayBlocked);
+    }
+
+    @Override
+    public long getPayCooldownRemaining(UUID accountId, String currencyId) {
+        return service.getPayCooldownRemaining(requireAccountId(accountId), requireKnownCurrency(currencyId));
+    }
+
+    @Override
+    public PaymentPreviewSnapshot previewPayment(UUID fromId, String recipient, String rawAmount,
+                                                  String currencyId, boolean bypassPayToggle) {
+        requireAccountId(fromId);
+        String id = requireKnownCurrency(currencyId);
+        var parsed = dev.alexisbinh.openeco.command.AmountArgument.parse(rawAmount, false, service.getNumberSuffixes());
+        if (!parsed.accepted()) return invalidPreview(recipient, id, TransferPreviewResult.Status.INVALID_AMOUNT);
+        var target = service.findPaymentRecipient(recipient).orElse(null);
+        if (target == null) return invalidPreview(recipient, id, TransferPreviewResult.Status.ACCOUNT_NOT_FOUND);
+        return new PaymentPreviewSnapshot(target.getId(), target.getLastKnownName(), id,
+                service.previewTransfer(fromId, target.getId(), id, parsed.amount(), bypassPayToggle));
+    }
+
+    private static PaymentPreviewSnapshot invalidPreview(String recipient, String currency,
+                                                          TransferPreviewResult.Status status) {
+        return new PaymentPreviewSnapshot(null, recipient, currency,
+                new TransferPreviewResult(status, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, 0, null));
+    }
+
+    @Override
+    public HistoryPage getHistoryAllCurrencies(UUID accountId, int page, int pageSize, HistoryFilter filter) {
+        requireAccountId(accountId);
+        requirePositive(page, "page");
+        requirePositive(pageSize, "pageSize");
+        var query = filter == null ? HistoryFilter.NONE : filter;
+        if (query.currencyId() != null) throw new IllegalArgumentException("All-currency history requires no currency filter");
+        var type = query.kind() == null ? null : mapTransactionType(query.kind());
+        try {
+            int count = service.countTransactionsAllCurrencies(accountId, type, query.fromMs(), query.toMs());
+            var entries = service.getTransactionsAllCurrencies(accountId, page, pageSize, type, query.fromMs(), query.toMs())
+                    .stream().map(OpenEcoApiImpl::toTransactionSnapshot).toList();
+            return new HistoryPage(page, pageSize, count, (int) Math.ceil(count / (double) pageSize), entries);
+        } catch (SQLException e) {
+            throw new OpenEcoApiException("Failed to load history across currencies", e);
+        }
+    }
+
+    @Override
+    public BigDecimal parseAmount(String input, boolean allowZero) {
+        var result = dev.alexisbinh.openeco.command.AmountArgument.parse(input, allowZero, service.getNumberSuffixes());
+        if (!result.accepted()) throw new IllegalArgumentException("Invalid amount: " + result.reason());
+        return result.amount();
+    }
+
+    @Override
+    public BalanceChangeResult adjustBalance(BalanceAdjustment adjustment) {
+        return adjustBalance(adjustment, null);
+    }
+
+    @Override
+    public BalanceChangeResult adjustBalance(BalanceAdjustment adjustment, String expectedName) {
+        String id = requireKnownCurrency(adjustment.currencyId());
+        return applyBalanceChange(adjustment.accountId(), id, adjustment.amount(),
+                (account, currency, amount) -> service.adjustBalance(adjustment, expectedName));
+    }
+
+    @Override
+    public CurrencyAuditReport auditCurrencyIds(String oldId, String newId) {
+        String oldCanonical = normalizeAuditId(oldId);
+        String newCanonical = normalizeAuditId(newId);
+        if (oldCanonical.equals(newCanonical)) throw new IllegalArgumentException("Choose two different currency ids.");
+        return service.auditCurrencyIds(oldCanonical, newCanonical);
+    }
+
+    private static String normalizeAuditId(String id) {
+        String candidate = id.strip().toLowerCase(java.util.Locale.ROOT);
+        if (!candidate.matches("[a-z0-9_-]{1,32}")) throw new IllegalArgumentException("Invalid currency id.");
+        return candidate;
+    }
+
+    @Override
+    public Map<UUID, String> getAccountNames(java.util.Collection<UUID> accountIds) {
+        if (accountIds.size() > 100) throw new IllegalArgumentException("Account name batches are limited to 100 ids.");
+        try {
+            return Map.copyOf(service.loadAccountNames(accountIds));
+        } catch (SQLException error) {
+            throw new OpenEcoApiException("Failed to load account names", error);
+        }
     }
 
     @Override
@@ -123,7 +244,7 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
             case DELETED -> AccountOperationResult.deleted(current);
             case NOT_FOUND -> AccountOperationResult.notFound();
             case PROTECTED -> AccountOperationResult.failed(current, "System accounts cannot be deleted");
-            case FAILED -> AccountOperationResult.failed(current, "Account delete failed");
+            case FAILED, CHANGED -> AccountOperationResult.failed(current, "Account delete failed");
         };
     }
 
@@ -767,6 +888,7 @@ public final class OpenEcoApiImpl implements OpenEcoApi {
             case CANCELLED -> TransferResult.Status.CANCELLED;
             case PAY_DISABLED -> TransferResult.Status.PAY_DISABLED;
             case TOO_HIGH -> TransferResult.Status.TOO_HIGH;
+            case ZERO_RECEIVED -> TransferResult.Status.ZERO_RECEIVED;
             case TOO_LOW -> TransferResult.Status.TOO_LOW;
             case INVALID_AMOUNT -> TransferResult.Status.INVALID_AMOUNT;
             case SELF_TRANSFER -> TransferResult.Status.SELF_TRANSFER;

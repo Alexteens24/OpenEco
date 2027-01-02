@@ -172,7 +172,11 @@ public class OpenEcoPlugin extends JavaPlugin {
         }
 
         // ── Public API ────────────────────────────────────────────────────────
-        api = new OpenEcoApiImpl(service);
+        api = new OpenEcoApiImpl(service, id -> {
+            if (!java.util.Set.of("balance", "baltop", "pay", "paytoggle", "eco", "history", "openecomigrate")
+                    .contains(id) || !CommandRefs.commandEnabled(this, id)) return java.util.Optional.empty();
+            return java.util.Optional.of(CommandRefs.namespace(this) + ":" + CommandRefs.commandName(this, id));
+        });
         getServer().getServicesManager().register(
             OpenEcoApi.class, api, this, ServicePriority.Normal);
         getLogger().info("Registered openeco addon API service.");
@@ -198,7 +202,9 @@ public class OpenEcoPlugin extends JavaPlugin {
 
         // ── PlaceholderAPI ────────────────────────────────────────────────────
         if (getServer().getPluginManager().getPlugin("PlaceholderAPI") != null) {
-            new OpenEcoPlaceholderExpansion(service, getPluginMeta().getVersion()).register();
+            new OpenEcoPlaceholderExpansion(service, getPluginMeta().getVersion(),
+                    () -> getServer().getServicesManager().load(
+                            dev.alexisbinh.openeco.api.PaymentPlaceholderProvider.class)).register();
             getLogger().info("PlaceholderAPI expansion registered.");
         }
 
@@ -223,12 +229,21 @@ public class OpenEcoPlugin extends JavaPlugin {
                 new BalanceCommand(this, service, messages, uiRouter), "openeco.command.balance"));
         commands.put("baltop", new CommandBridge("baltop",
                 new BalTopCommand(this, service, messages, uiRouter), "openeco.command.baltop"));
-        commands.put("pay", new CommandBridge("pay",
-                new PayCommand(this, service, messages, uiRouter), "openeco.command.pay"));
+        var pay = new PayCommand(this, service, messages, uiRouter);
+        commands.put("pay", new CommandBridge("pay", pay, "openeco.command.pay"));
+        var eco = new EcoCommand(service, this, messages);
+        getServer().getPluginManager().registerEvents(new org.bukkit.event.Listener() {
+            @org.bukkit.event.EventHandler
+            public void onQuit(org.bukkit.event.player.PlayerQuitEvent event) {
+                var id = event.getPlayer().getUniqueId();
+                pay.clearPending(id);
+                eco.clearPending(id);
+            }
+        }, this);
         commands.put("paytoggle", new CommandBridge("paytoggle",
                 new PayToggleCommand(this, service, messages), "openeco.command.paytoggle"));
         commands.put("eco", new CommandBridge("eco",
-                new EcoCommand(service, this, messages), EcoCommand::hasAnySubcommandPermission));
+                eco, EcoCommand::hasAnySubcommandPermission));
         commands.put("history", new CommandBridge("history",
                 new HistoryCommand(service, this, messages, uiRouter), "openeco.command.history"));
         commands.put("openecomigrate", new CommandBridge("openecomigrate",
@@ -261,6 +276,15 @@ public class OpenEcoPlugin extends JavaPlugin {
 
     public boolean reloadSettings() {
         return reviewSettings(true, getLogger()::info);
+    }
+
+    public synchronized boolean describeSettings(java.util.function.Consumer<String> report) {
+        var review = inspectConfig();
+        review.changes.forEach(report);
+        review.warnings.forEach(report);
+        review.errors.forEach(report);
+        if (review.changes.isEmpty() && review.errors.isEmpty()) report.accept("No configuration changes.");
+        return review.errors.isEmpty();
     }
 
     public synchronized boolean reviewSettings(boolean apply, java.util.function.Consumer<String> report) {
@@ -320,7 +344,11 @@ public class OpenEcoPlugin extends JavaPlugin {
                 if (old != null && interval(job, old) == setting) continue;
                 pending.remove(job);
                 if (setting <= 0) continue;
-                long delay = job == Job.PRUNE ? 1 : setting;
+                long delay = switch (job) {
+                    case PRUNE -> 1;
+                    case ONLINE -> java.util.concurrent.ThreadLocalRandom.current().nextLong(1, setting + 1);
+                    default -> setting;
+                };
                 long period = job == Job.PRUNE ? 86_400 : setting;
                 pending.put(job, getServer().getAsyncScheduler().runAtFixedRate(this, task -> {
                     if (tasks.get(job) != task) return;

@@ -111,6 +111,20 @@ class PayToggleCommandTest {
     }
 
     @Test
+    void statusReadsWithoutMutatingTheAccount() {
+        var account = new dev.alexisbinh.openeco.model.AccountRecord(
+                playerId, "Alice", java.math.BigDecimal.ZERO, 1L, 1L);
+        account.setPayBlocked(true);
+        when(service.getAccount(playerId)).thenReturn(Optional.of(account));
+        command.onCommand(player, bukkitCommand, "paytoggle", new String[]{"status"});
+        var sent = ArgumentCaptor.forClass(Component.class);
+        verify(player).sendMessage(sent.capture());
+        assertEquals("Incoming payments are blocked.", PLAIN.serialize(sent.getValue()));
+        verify(service, never()).togglePayBlocked(playerId);
+        verify(service, never()).setPayBlocked(playerId, true);
+    }
+
+    @Test
     void invalidArgumentsSendUsageAndTabCompleteFiltersModes() {
         command.onCommand(player, bukkitCommand, "paytoggle", new String[]{"maybe"});
         command.onCommand(player, bukkitCommand, "paytoggle", new String[]{"on", "extra"});
@@ -120,7 +134,7 @@ class PayToggleCommandTest {
         assertEquals("Usage: /paytoggle [on|off]", PLAIN.serialize(sent.getAllValues().get(0)));
         assertEquals("Usage: /paytoggle [on|off]", PLAIN.serialize(sent.getAllValues().get(1)));
 
-        assertEquals(List.of("on", "off"),
+        assertEquals(List.of("on", "off", "status"),
                 command.onTabComplete(player, bukkitCommand, "paytoggle", new String[]{""}));
         assertEquals(List.of("off"),
                 command.onTabComplete(player, bukkitCommand, "paytoggle", new String[]{"of"}));

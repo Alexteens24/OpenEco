@@ -57,6 +57,10 @@ public final class Messages {
         return MM.deserialize(raw, resolvers);
     }
 
+    public boolean templateContains(String key, String text) {
+        return config.getString("messages." + key, "").contains(text);
+    }
+
     /** A parsed message, or {@code null} when the key is missing or blank. */
     public @Nullable Component getOrNull(String key) {
         String raw = config.getString("messages." + key);

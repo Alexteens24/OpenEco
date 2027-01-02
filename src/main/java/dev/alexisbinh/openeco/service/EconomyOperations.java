@@ -24,6 +24,7 @@ import dev.alexisbinh.openeco.api.TransferPreviewResult;
 import dev.alexisbinh.openeco.event.BalanceChangeEvent;
 import dev.alexisbinh.openeco.event.BalanceChangedEvent;
 import dev.alexisbinh.openeco.event.PayCompletedEvent;
+import dev.alexisbinh.openeco.event.TreasuryFallbackEvent;
 import dev.alexisbinh.openeco.event.PayEvent;
 import dev.alexisbinh.openeco.model.AccountRecord;
 import dev.alexisbinh.openeco.model.DirectTransferResult;
@@ -216,6 +217,10 @@ final class EconomyOperations {
     }
 
     EconomyOperationResponse deposit(UUID id, String currencyId, BigDecimal amount, String source) {
+        return deposit(id, currencyId, amount, source, null, null);
+    }
+
+    EconomyOperationResponse deposit(UUID id, String currencyId, BigDecimal amount, String source, String note, @Nullable String expectedName) {
         EconomyConfigSnapshot currentConfig = configSupplier.get();
         CurrencyDefinition currency = resolveCurrency(currentConfig, currencyId);
         if (currency == null) {
@@ -230,7 +235,7 @@ final class EconomyOperations {
 
         if (isDbAuthoritative()) {
             return executeDbBalanceMutation(id, currency, BalanceMutationKind.DEPOSIT,
-                    TransactionType.GIVE, BalanceChangeEvent.Reason.GIVE, scaled, source);
+                    TransactionType.GIVE, BalanceChangeEvent.Reason.GIVE, scaled, source, note, expectedName);
         }
 
         try (AccountLease lease = requireLease(id)) {
@@ -243,7 +248,8 @@ final class EconomyOperations {
                 BigDecimal previewBalance;
 
                 synchronized (record) {
-                    if (!accountRegistry.isLive(id, record)) {
+                    if (!accountRegistry.isLive(id, record) || expectedName != null
+                            && !expectedName.equalsIgnoreCase(record.getLastKnownName())) {
                         return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
                     }
                     BigDecimal before = record.getBalance(currency.id());
@@ -267,7 +273,8 @@ final class EconomyOperations {
 
                 BalanceChangedEvent completedEvent;
                 synchronized (record) {
-                    if (!accountRegistry.isLive(id, record)) {
+                    if (!accountRegistry.isLive(id, record) || expectedName != null
+                            && !expectedName.equalsIgnoreCase(record.getLastKnownName())) {
                         return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
                     }
 
@@ -283,7 +290,7 @@ final class EconomyOperations {
                     record.setBalance(currency.id(), newBalance);
                     transactionLogger.accept(new TransactionEntry(
                             TransactionType.GIVE, null, id, scaled, before, newBalance, System.currentTimeMillis(),
-                            source, null, currency.id()));
+                            source, note, currency.id()));
                     completedEvent = new BalanceChangedEvent(id, before, newBalance, BalanceChangeEvent.Reason.GIVE, currency.id());
                 }
                 eventDispatcher.dispatchNotification(completedEvent);
@@ -302,6 +309,10 @@ final class EconomyOperations {
     }
 
     EconomyOperationResponse withdraw(UUID id, String currencyId, BigDecimal amount, String source) {
+        return withdraw(id, currencyId, amount, source, null, null);
+    }
+
+    EconomyOperationResponse withdraw(UUID id, String currencyId, BigDecimal amount, String source, String note, @Nullable String expectedName) {
         EconomyConfigSnapshot currentConfig = configSupplier.get();
         CurrencyDefinition currency = resolveCurrency(currentConfig, currencyId);
         if (currency == null) {
@@ -316,7 +327,7 @@ final class EconomyOperations {
 
         if (isDbAuthoritative()) {
             return executeDbBalanceMutation(id, currency, BalanceMutationKind.WITHDRAW,
-                    TransactionType.TAKE, BalanceChangeEvent.Reason.TAKE, scaled, source);
+                    TransactionType.TAKE, BalanceChangeEvent.Reason.TAKE, scaled, source, note, expectedName);
         }
 
         try (AccountLease lease = requireLease(id)) {
@@ -329,7 +340,8 @@ final class EconomyOperations {
                 BigDecimal previewBalance;
 
                 synchronized (record) {
-                    if (!accountRegistry.isLive(id, record)) {
+                    if (!accountRegistry.isLive(id, record) || expectedName != null
+                            && !expectedName.equalsIgnoreCase(record.getLastKnownName())) {
                         return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
                     }
                     BigDecimal before = record.getBalance(currency.id());
@@ -352,7 +364,8 @@ final class EconomyOperations {
 
                 BalanceChangedEvent completedEvent;
                 synchronized (record) {
-                    if (!accountRegistry.isLive(id, record)) {
+                    if (!accountRegistry.isLive(id, record) || expectedName != null
+                            && !expectedName.equalsIgnoreCase(record.getLastKnownName())) {
                         return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
                     }
                     BigDecimal before = record.getBalance(currency.id());
@@ -367,7 +380,7 @@ final class EconomyOperations {
 
                     record.setBalance(currency.id(), newBalance);
                     transactionLogger.accept(new TransactionEntry(
-                            TransactionType.TAKE, null, id, scaled, before, newBalance, System.currentTimeMillis(), source, null, currency.id()));
+                            TransactionType.TAKE, null, id, scaled, before, newBalance, System.currentTimeMillis(), source, note, currency.id()));
                     completedEvent = new BalanceChangedEvent(id, before, newBalance, BalanceChangeEvent.Reason.TAKE, currency.id());
                 }
                 eventDispatcher.dispatchNotification(completedEvent);
@@ -386,6 +399,10 @@ final class EconomyOperations {
     }
 
     EconomyOperationResponse set(UUID id, String currencyId, BigDecimal amount, String source) {
+        return set(id, currencyId, amount, source, null, null);
+    }
+
+    EconomyOperationResponse set(UUID id, String currencyId, BigDecimal amount, String source, String note, @Nullable String expectedName) {
         if (amount == null || amount.compareTo(BigDecimal.ZERO) < 0) {
             return failure(FailureReason.INVALID_AMOUNT, amount != null ? amount : BigDecimal.ZERO,
                     BigDecimal.ZERO, "Amount cannot be negative");
@@ -404,7 +421,7 @@ final class EconomyOperations {
 
         if (isDbAuthoritative()) {
             return executeDbBalanceMutation(id, currency, BalanceMutationKind.SET,
-                    TransactionType.SET, BalanceChangeEvent.Reason.SET, scaled, source);
+                    TransactionType.SET, BalanceChangeEvent.Reason.SET, scaled, source, note, expectedName);
         }
 
         try (AccountLease lease = requireLease(id)) {
@@ -417,7 +434,8 @@ final class EconomyOperations {
                 BigDecimal previewBalance;
 
                 synchronized (record) {
-                    if (!accountRegistry.isLive(id, record)) {
+                    if (!accountRegistry.isLive(id, record) || expectedName != null
+                            && !expectedName.equalsIgnoreCase(record.getLastKnownName())) {
                         return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
                     }
 
@@ -440,7 +458,8 @@ final class EconomyOperations {
 
                 BalanceChangedEvent completedEvent;
                 synchronized (record) {
-                    if (!accountRegistry.isLive(id, record)) {
+                    if (!accountRegistry.isLive(id, record) || expectedName != null
+                            && !expectedName.equalsIgnoreCase(record.getLastKnownName())) {
                         return failure(FailureReason.ACCOUNT_NOT_FOUND, scaled, BigDecimal.ZERO, "Account not found");
                     }
 
@@ -454,7 +473,7 @@ final class EconomyOperations {
 
                     record.setBalance(currency.id(), scaled);
                     transactionLogger.accept(new TransactionEntry(
-                            TransactionType.SET, null, id, scaled, before, scaled, System.currentTimeMillis(), source, null, currency.id()));
+                            TransactionType.SET, null, id, scaled, before, scaled, System.currentTimeMillis(), source, note, currency.id()));
                     completedEvent = new BalanceChangedEvent(id, before, scaled, BalanceChangeEvent.Reason.SET, currency.id());
                 }
                 eventDispatcher.dispatchNotification(completedEvent);
@@ -473,6 +492,10 @@ final class EconomyOperations {
     }
 
     EconomyOperationResponse reset(UUID id, String currencyId, String source) {
+        return reset(id, currencyId, source, null, null);
+    }
+
+    EconomyOperationResponse reset(UUID id, String currencyId, String source, String note, @Nullable String expectedName) {
         EconomyConfigSnapshot currentConfig = configSupplier.get();
         CurrencyDefinition currency = resolveCurrency(currentConfig, currencyId);
         if (currency == null) {
@@ -481,7 +504,7 @@ final class EconomyOperations {
 
         if (isDbAuthoritative()) {
             return executeDbBalanceMutation(id, currency, BalanceMutationKind.RESET,
-                    TransactionType.RESET, BalanceChangeEvent.Reason.RESET, currency.startingBalance(), source);
+                    TransactionType.RESET, BalanceChangeEvent.Reason.RESET, currency.startingBalance(), source, note, expectedName);
         }
 
         try (AccountLease lease = requireLease(id)) {
@@ -495,7 +518,8 @@ final class EconomyOperations {
                 BigDecimal previewBalance;
 
                 synchronized (record) {
-                    if (!accountRegistry.isLive(id, record)) {
+                    if (!accountRegistry.isLive(id, record) || expectedName != null
+                            && !expectedName.equalsIgnoreCase(record.getLastKnownName())) {
                         return failure(FailureReason.ACCOUNT_NOT_FOUND, BigDecimal.ZERO, BigDecimal.ZERO, "Account not found");
                     }
 
@@ -514,7 +538,8 @@ final class EconomyOperations {
 
                 BalanceChangedEvent completedEvent;
                 synchronized (record) {
-                    if (!accountRegistry.isLive(id, record)) {
+                    if (!accountRegistry.isLive(id, record) || expectedName != null
+                            && !expectedName.equalsIgnoreCase(record.getLastKnownName())) {
                         return failure(FailureReason.ACCOUNT_NOT_FOUND, BigDecimal.ZERO, BigDecimal.ZERO, "Account not found");
                     }
 
@@ -525,7 +550,7 @@ final class EconomyOperations {
                     record.setBalance(currency.id(), startingBalance);
                     transactionLogger.accept(new TransactionEntry(
                             TransactionType.RESET, null, id, startingBalance, before, startingBalance,
-                            System.currentTimeMillis(), source, null, currency.id()));
+                            System.currentTimeMillis(), source, note, currency.id()));
                     completedEvent = new BalanceChangedEvent(id, before, startingBalance, BalanceChangeEvent.Reason.RESET, currency.id());
                 }
                 eventDispatcher.dispatchNotification(completedEvent);
@@ -641,12 +666,6 @@ final class EconomyOperations {
                     : TransferPreviewResult.Status.PAY_DISABLED, scaled, received, tax, 0, null);
         }
 
-        long remaining = cooldowns.remaining(fromId, rules.separateCooldown() ? currency.id() : "");
-        if (remaining > 0) {
-            return new TransferPreviewResult(TransferPreviewResult.Status.COOLDOWN, scaled,
-                    received, tax, remaining, null);
-        }
-
         BigDecimal minimumAmount = scaledMinimumAmount(currentConfig, currency);
         if (minimumAmount != null && scaled.compareTo(minimumAmount) < 0) {
             return new TransferPreviewResult(
@@ -656,6 +675,17 @@ final class EconomyOperations {
                     tax,
                     0,
                     minimumAmount);
+        }
+
+        if (received.signum() == 0) {
+            return new TransferPreviewResult(TransferPreviewResult.Status.ZERO_RECEIVED,
+                    scaled, received, tax, 0, null);
+        }
+
+        long remaining = cooldowns.remaining(fromId, rules.separateCooldown() ? currency.id() : "");
+        if (remaining > 0) {
+            return new TransferPreviewResult(TransferPreviewResult.Status.COOLDOWN, scaled,
+                    received, tax, remaining, null);
         }
 
         if (isDbAuthoritative()) {
@@ -956,9 +986,10 @@ final class EconomyOperations {
 
         BigDecimal tax = computeTax(scaled, currentConfig, currency);
         BigDecimal received = scaled.subtract(tax);
+        if (received.signum() == 0) return PayResult.zeroReceived(scaled, tax);
         String key = rules.separateCooldown() ? currency.id() : "";
-        long wait = cooldowns.reserve(fromId, key, rules.cooldownMs());
-        if (wait > 0) return PayResult.onCooldown(wait);
+        var reservation = cooldowns.reserve(fromId, key, rules.cooldownMs());
+        if (reservation.waitMillis() > 0) return PayResult.onCooldown(reservation.waitMillis());
         boolean success = false;
         try {
             PayResult result = commitPayment(fromId, toId, currency, scaled, received, tax,
@@ -966,7 +997,7 @@ final class EconomyOperations {
             success = result.isSuccess();
             return result;
         } finally {
-            cooldowns.finish(fromId, key, rules.cooldownMs(), success);
+            cooldowns.finish(fromId, key, reservation, rules.cooldownMs(), success);
         }
     }
 
@@ -1002,9 +1033,14 @@ final class EconomyOperations {
 
                 BigDecimal[] treasuryChange = new BigDecimal[2];
                 PayCompletedEvent[] completedEvent = new PayCompletedEvent[1];
+                var treasuryFailure = new TreasuryFallbackEvent.Reason[]{TreasuryFallbackEvent.Reason.UNAVAILABLE};
+                String recipientKey = expectedRecipientName == null ? null
+                        : AccountRegistry.normalizeName(expectedRecipientName);
 
                 PayResult result = withLocks(locks, () -> {
-                    if (!accountRegistry.isLive(fromId, fromRecord) || !accountRegistry.isLive(toId, toRecord)) {
+                    if (!accountRegistry.isLive(fromId, fromRecord) || !accountRegistry.isLive(toId, toRecord)
+                            || recipientKey != null
+                            && !recipientKey.equals(AccountRegistry.normalizeName(toRecord.getLastKnownName()))) {
                         return PayResult.accountNotFound();
                     }
                     if (fromRecord.isFrozen() || toRecord.isFrozen()) {
@@ -1023,9 +1059,11 @@ final class EconomyOperations {
                         return PayResult.cancelled();
                     }
 
-                    // Re-checked after the event: a listener may delete or freeze an account or
+                    // Re-checked after the event: a listener may delete, rename, or freeze an account or
                     // change the balance while it runs, and all must still be honoured.
-                    if (!accountRegistry.isLive(fromId, fromRecord) || !accountRegistry.isLive(toId, toRecord)) {
+                    if (!accountRegistry.isLive(fromId, fromRecord) || !accountRegistry.isLive(toId, toRecord)
+                            || recipientKey != null
+                            && !recipientKey.equals(AccountRegistry.normalizeName(toRecord.getLastKnownName()))) {
                         return PayResult.accountNotFound();
                     }
                     if (fromRecord.isFrozen() || toRecord.isFrozen()) {
@@ -1059,6 +1097,10 @@ final class EconomyOperations {
                     // burned exactly like the legacy behaviour instead of failing the payment.
                     boolean treasuryLive = treasuryRecord != null
                             && accountRegistry.isLive(AccountService.TREASURY_ACCOUNT_ID, treasuryRecord);
+                    if (treasuryLive) {
+                        treasuryFailure[0] = treasuryRecord.isFrozen() ? TreasuryFallbackEvent.Reason.FROZEN
+                                : TreasuryFallbackEvent.Reason.BALANCE_LIMIT;
+                    }
                     if (tax.signum() > 0 && treasuryLive && !treasuryRecord.isFrozen()) {
                         BigDecimal treasuryBefore = treasuryRecord.getBalance(currency.id());
                         BigDecimal treasuryAfter = treasuryBefore.add(tax);
@@ -1107,6 +1149,9 @@ final class EconomyOperations {
                     eventDispatcher.dispatchNotification(new BalanceChangedEvent(
                             AccountService.TREASURY_ACCOUNT_ID, treasuryChange[0], treasuryChange[1],
                             BalanceChangeEvent.Reason.GIVE, currency.id()));
+                } else if (routeTax) {
+                    eventDispatcher.dispatchNotification(new TreasuryFallbackEvent(
+                            fromId, toId, currency.id(), tax, treasuryFailure[0]));
                 }
                 leaderboardDirtyMarker.accept(currency.id());
                 return result;
@@ -1359,7 +1404,7 @@ final class EconomyOperations {
                                                               TransactionType transactionType,
                                                               BalanceChangeEvent.Reason reason,
                                                               BigDecimal amount,
-                                                              @Nullable String source) {
+                                                              @Nullable String source, @Nullable String note, @Nullable String expectedName) {
         AccountRecord preview = loadFreshPreview(id);
         if (preview == null) {
             return failure(FailureReason.ACCOUNT_NOT_FOUND, amount, BigDecimal.ZERO, "Account not found");
@@ -1395,7 +1440,7 @@ final class EconomyOperations {
             outcome = repository.executeBalanceMutation(new BalanceMutationRequest(
                     id, currency.id(), kind, amount,
                     kind == BalanceMutationKind.RESET ? null : currency.maxBalance(),
-                    transactionType, source, System.currentTimeMillis()));
+                    transactionType, source, note, expectedName, System.currentTimeMillis()));
         } catch (SQLException e) {
             throw new OpenEcoApiException("Failed to execute atomic balance mutation for " + id, e);
         }
@@ -1533,6 +1578,8 @@ final class EconomyOperations {
             eventDispatcher.dispatchNotification(new BalanceChangedEvent(
                     AccountService.TREASURY_ACCOUNT_ID, outcome.treasuryBefore(), outcome.treasuryAfter(),
                     BalanceChangeEvent.Reason.GIVE, currency.id()));
+        } else if (routeTax) {
+            eventDispatcher.dispatchNotification(new TreasuryFallbackEvent(fromId, toId, currency.id(), tax));
         }
         return PayResult.success(scaled, received, tax, outcome.receivedTransactionId());
     }

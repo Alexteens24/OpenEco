@@ -27,7 +27,7 @@ import java.math.BigDecimal;
  * same inputs for exactly the same reasons. Anything that survives this check can still be
  * persisted; anything that does not is reported before it reaches the in-memory balance.
  */
-final class AmountArgument {
+public final class AmountArgument {
 
     private AmountArgument() {
     }
@@ -45,7 +45,7 @@ final class AmountArgument {
      * @param allowZero whether zero is acceptable ({@code /eco set} allows it, {@code /pay} does not)
      * @param suffixes  configured trailing multipliers (for example {@code k -> 1000}); {@code null} disables suffixes
      */
-    static AmountParse parse(String raw, boolean allowZero, @Nullable NumberSuffixes suffixes) {
+    public static AmountParse parse(String raw, boolean allowZero, @Nullable NumberSuffixes suffixes) {
         String trimmed = raw.trim();
         NumberSuffixes.Match match = suffixes != null ? suffixes.matchTrailing(trimmed) : null;
         BigDecimal amount;
@@ -97,7 +97,7 @@ final class AmountArgument {
      * @param messageKey message key to send back when the argument was rejected
      * @param reason     human readable detail shown as {@code <reason>}
      */
-    record AmountParse(BigDecimal amount, String messageKey, String reason) {
+    public record AmountParse(BigDecimal amount, String messageKey, String reason) {
 
         static AmountParse accepted(BigDecimal amount) {
             return new AmountParse(amount, null, null);
@@ -107,7 +107,7 @@ final class AmountArgument {
             return new AmountParse(null, messageKey, reason);
         }
 
-        boolean accepted() {
+        public boolean accepted() {
             return messageKey == null;
         }
     }

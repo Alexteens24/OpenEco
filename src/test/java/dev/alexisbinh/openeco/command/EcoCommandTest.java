@@ -78,6 +78,19 @@ class EcoCommandTest {
     }
 
     @Test
+    void configDiffUsesItsOwnPermissionAndDoesNotReload() {
+        var plugin = mock(OpenEcoPlugin.class);
+        var command = new EcoCommand(service, plugin, new Messages(new YamlConfiguration()));
+        var sender = mock(CommandSender.class);
+        command.onCommand(sender, bukkitCommand, "eco", new String[]{"config", "diff"});
+        org.mockito.Mockito.verifyNoInteractions(plugin);
+        when(sender.hasPermission("openeco.command.eco.config.diff")).thenReturn(true);
+        command.onCommand(sender, bukkitCommand, "eco", new String[]{"config", "diff"});
+        org.mockito.Mockito.verify(plugin).describeSettings(org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.verifyNoMoreInteractions(plugin);
+    }
+
+    @Test
     void giveTakeSetDistinguishFrozenCancelledAndInsufficientFunds() {
         YamlConfiguration cfg = new YamlConfiguration();
         cfg.set("messages.account-frozen", "<red>Account frozen");

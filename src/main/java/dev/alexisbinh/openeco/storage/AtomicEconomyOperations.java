@@ -66,8 +66,16 @@ public final class AtomicEconomyOperations {
             @Nullable BigDecimal maxBalance,
             TransactionType transactionType,
             @Nullable String source,
+            @Nullable String note,
+            @Nullable String expectedName,
             long timestampMs
-    ) {}
+    ) {
+        public BalanceMutationRequest(UUID accountId, String currencyId, BalanceMutationKind kind, BigDecimal amount,
+                                      @Nullable BigDecimal maxBalance, TransactionType transactionType,
+                                      @Nullable String source, long timestampMs) {
+            this(accountId, currencyId, kind, amount, maxBalance, transactionType, source, null, null, timestampMs);
+        }
+    }
 
     public record BalanceMutationResult(
             Status status,

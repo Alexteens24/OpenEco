@@ -97,3 +97,9 @@ The default `handoff` mode assumes a single writer per account. For concurrent w
 - Shared accounts between players.
 
 For operational guidance, see the [Production guide](/docs/production).
+
+## OpenEco 1.9 addons
+
+OpenEcoEnhancements can show a multi-currency wallet, preview payments, explain per-currency rules, filter transaction history and record admin reasons. It can also provide payment placeholders and alert staff about failed treasury credits or large transfers.
+
+OpenEcoMigrator can audit two currency IDs before maintenance. Enable each optional feature in its addon configuration.

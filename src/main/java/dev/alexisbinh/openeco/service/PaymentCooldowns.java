@@ -16,6 +16,8 @@
 
 package dev.alexisbinh.openeco.service;
 
+import org.jetbrains.annotations.Nullable;
+
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -25,8 +27,11 @@ import java.util.function.LongSupplier;
  * The monitor never spans JDBC, account locks or event listeners. */
 final class PaymentCooldowns {
     private static final String GLOBAL = "";
-    private final Map<UUID, Map<String, Long>> slots = new HashMap<>();
+    private final Map<UUID, Map<String, Slot>> slots = new HashMap<>();
     private final LongSupplier clock;
+
+    record Reservation(long waitMillis) {}
+    private record Slot(long deadline, @Nullable Reservation owner) {}
 
     PaymentCooldowns(LongSupplier clock) {
         this.clock = clock;
@@ -35,22 +40,29 @@ final class PaymentCooldowns {
     synchronized long remaining(UUID sender, String key) {
         var deadlines = slots.get(sender);
         if (deadlines == null) return 0;
-        long until = Math.max(deadlines.getOrDefault(GLOBAL, 0L), deadlines.getOrDefault(key, 0L));
-        if (key.isEmpty()) for (long value : deadlines.values()) until = Math.max(until, value);
+        long until = Math.max(deadline(deadlines.get(GLOBAL)), deadline(deadlines.get(key)));
+        if (key.isEmpty()) for (Slot slot : deadlines.values()) until = Math.max(until, slot.deadline());
         return until == Long.MAX_VALUE ? 1000 : Math.max(0, until - clock.getAsLong());
     }
 
-    synchronized long reserve(UUID sender, String key, long duration) {
-        long remaining = remaining(sender, key);
-        if (remaining == 0 && duration > 0)
-            slots.computeIfAbsent(sender, ignored -> new HashMap<>()).put(key, Long.MAX_VALUE);
-        return remaining;
+    private static long deadline(@Nullable Slot slot) {
+        return slot == null ? 0 : slot.deadline();
     }
 
-    synchronized void finish(UUID sender, String key, long duration, boolean success) {
+    synchronized Reservation reserve(UUID sender, String key, long duration) {
+        var reservation = new Reservation(remaining(sender, key));
+        if (reservation.waitMillis() == 0 && duration > 0) {
+            slots.computeIfAbsent(sender, ignored -> new HashMap<>()).put(key, new Slot(Long.MAX_VALUE, reservation));
+        }
+        return reservation;
+    }
+
+    synchronized void finish(UUID sender, String key, Reservation reservation, long duration, boolean success) {
         var deadlines = slots.get(sender);
-        if (duration == 0 || deadlines == null || deadlines.getOrDefault(key, 0L) != Long.MAX_VALUE) return;
-        if (success) deadlines.put(key, clock.getAsLong() + duration);
+        var slot = deadlines == null ? null : deadlines.get(key);
+        // Deleting and recreating an account can give the same UUID a new reservation.
+        if (slot == null || slot.owner() != reservation) return;
+        if (success) deadlines.put(key, new Slot(clock.getAsLong() + duration, null));
         else deadlines.remove(key);
         if (deadlines.isEmpty()) slots.remove(sender);
     }
@@ -58,17 +70,12 @@ final class PaymentCooldowns {
     synchronized void prune() {
         long now = clock.getAsLong();
         slots.values().removeIf(deadlines -> {
-            deadlines.values().removeIf(deadline -> deadline <= now);
+            deadlines.values().removeIf(slot -> slot.deadline() <= now);
             return deadlines.isEmpty();
         });
     }
 
-    synchronized Map<String, Long> remove(UUID sender) {
-        return slots.remove(sender);
-    }
-
-    synchronized void restore(UUID sender, Map<String, Long> previous) {
-        previous.values().removeIf(value -> value == Long.MAX_VALUE);
-        if (!previous.isEmpty()) slots.put(sender, previous);
+    synchronized void remove(UUID sender) {
+        slots.remove(sender);
     }
 }

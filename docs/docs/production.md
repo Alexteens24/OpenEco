@@ -182,3 +182,9 @@ update all backends first and then update the proxy.
 2. Test with the real plugins that call Vault.
 3. Keep backups before changing storage settings.
 4. Treat backend changes as maintenance, not live toggles.
+
+## Payment diagnostics in OpenEco 1.9
+
+Use `/eco config diff` to review live settings, pending restarts and history retention before reloading. In DB-authoritative mode, the account poll logs the first failure, batches repeated failures and reports recovery after a successful query. Initial polling is staggered across backend startups.
+
+Enable the optional Enhancements alerts to report intended treasury credits that fell back to burning tax and payments at or above your large-transfer threshold. Alerts summarize activity on the backend that processed the payment.

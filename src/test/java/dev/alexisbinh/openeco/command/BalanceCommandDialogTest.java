@@ -48,6 +48,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class BalanceCommandDialogTest {
@@ -96,10 +97,26 @@ class BalanceCommandDialogTest {
         BalancePanel panel = recorder.balances.get(0);
         assertEquals("balance 10.00", plain(panel.body()));
         assertEquals(2, panel.shortcuts().size());
-        assertEquals("/openeco:history", panel.shortcuts().get(0).command());
-        assertEquals("/openeco:baltop", panel.shortcuts().get(1).command());
+        assertEquals("/openeco:history self 1 openeco", panel.shortcuts().get(0).command());
+        assertEquals("/openeco:baltop 1 openeco", panel.shortcuts().get(1).command());
         assertNull(panel.close().command());
         verify(player, org.mockito.Mockito.never()).sendMessage(any(Component.class));
+    }
+
+    @Test
+    void shortcutsKeepTheExplicitCurrency() {
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(player.hasPermission("openeco.command.balance.others")).thenReturn(false);
+        when(player.hasPermission("openeco.command.balance")).thenReturn(true);
+        when(player.hasPermission("openeco.command.history")).thenReturn(true);
+        when(player.hasPermission("openeco.command.baltop")).thenReturn(true);
+        when(service.hasCurrency("gems")).thenReturn(true);
+        when(service.getBalance(any(UUID.class), eq("gems"))).thenReturn(BigDecimal.ONE);
+        when(service.format(BigDecimal.ONE, "gems")).thenReturn("1 gem");
+        command(new String[]{"gems"});
+        var buttons = recorder.balances.getFirst().shortcuts();
+        assertEquals("/openeco:history self 1 gems", buttons.get(0).command());
+        assertEquals("/openeco:baltop 1 gems", buttons.get(1).command());
     }
 
     @Test
@@ -116,7 +133,7 @@ class BalanceCommandDialogTest {
 
         assertEquals(1, recorder.balances.size());
         assertEquals(1, recorder.balances.get(0).shortcuts().size());
-        assertEquals("/openeco:baltop", recorder.balances.get(0).shortcuts().get(0).command());
+        assertEquals("/openeco:baltop 1 openeco", recorder.balances.get(0).shortcuts().get(0).command());
     }
 
     @Test

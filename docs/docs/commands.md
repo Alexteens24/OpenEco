@@ -119,3 +119,19 @@ Useful after direct database edits or when debugging a suspected stale balance.
 OpenEco checks both the proposed file and the settings that can take effect immediately. An invalid configuration leaves the previous settings active. Storage, commands, cross-server enabled/write mode, account loading mode and lazy cache enablement stay at their running values until restart.
 
 Back up your data before changing currency IDs, the default currency or precision. Reload rejects currency removals, default currency changes and reductions in precision. A restart alone does not convert balances.
+
+## OpenEco 1.9 commands
+
+| Plugin | Command | Use |
+|---|---|---|
+| Core | `/eco config diff` | Compare the configuration on disk with the running settings. See what applies live, what needs a restart and whether shorter retention may prune history. |
+| Core | `/paytoggle status` | Check whether you accept incoming payments. |
+| Core | `/eco delete <player>` | Review the account and confirm its deletion within 30 seconds in game. Console and RCON can opt into confirmation. |
+| Enhancements | `/wallet [page]` | View balances across configured currencies. |
+| Enhancements | `/paypreview <player> <amount> [currency]` | Estimate the payment and its tax. Run the regular pay command to send money. |
+| Enhancements | `/payrules [currency]` | View effective limits, tax, destination and cooldown for one currency. |
+| Enhancements | `/transactions self gems --type pay_received --since 7d` | Filter your history. Use `--all-currencies` to include every currency. Console must specify a player. |
+| Enhancements | `/ecoadjust give Linh 50 gems --reason Order 438 refund` | Record a reason on a give, take, set or reset. Use no amount with reset. People who can view the account's history can also read the reason. |
+| Migrator | `/currencyaudit <old_id> <new_id>` | Report stored balances, history and conflicts before a currency ID change. |
+
+Enable addon commands individually in their addon configuration. The matching permission nodes are listed in [Permissions](/docs/permissions).

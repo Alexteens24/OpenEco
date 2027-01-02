@@ -32,6 +32,7 @@ final class ConfigReview {
     final List<String> errors = new ArrayList<>();
     final List<String> warnings = new ArrayList<>();
     final List<String> restart = new ArrayList<>();
+    final List<String> changes = new ArrayList<>();
     final YamlConfiguration candidate = new YamlConfiguration();
     boolean migrated;
 
@@ -105,6 +106,8 @@ final class ConfigReview {
         }
         candidate.setDefaults(fallback);
         validate();
+        inspectWarnings(active);
+        if (active != null) describeChanges(active);
         if (active == null || !errors.isEmpty()) return;
         if (migrated) errors.add("Configuration migration requires a restart.");
         for (String path : RESTART) {
@@ -126,6 +129,62 @@ final class ConfigReview {
                 errors.add(base + ": removal or precision reduction requires migration.");
         }
         if (!restart.isEmpty()) validate();
+    }
+
+    private void describeChanges(YamlConfiguration active) {
+        Set<String> paths = new TreeSet<>(active.getKeys(true));
+        paths.addAll(candidate.getKeys(true));
+        for (String path : paths) {
+            if (active.isConfigurationSection(path) || candidate.isConfigurationSection(path)) continue;
+            Object before = active.get(path);
+            Object after = candidate.get(path);
+            if (Objects.equals(before, after) || before instanceof Number left && after instanceof Number right
+                    && left.doubleValue() == right.doubleValue()) continue;
+            boolean restartRequired = RESTART.stream().anyMatch(key -> path.equals(key) || path.startsWith(key + "."));
+            changes.add((restartRequired ? "Restart required · " : "Live change · ") + path
+                    + (safeValue(path, before) && safeValue(path, after)
+                       ? "  " + Objects.toString(before, "(inherited)") + " → " + Objects.toString(after, "(inherited)")
+                       : ""));
+        }
+    }
+
+    private static boolean safeValue(String path, Object value) {
+        if (path.equals("storage.type")) {
+            return value instanceof String type && Set.of("sqlite", "h2", "mysql", "mariadb", "postgresql")
+                    .contains(type.toLowerCase(Locale.ROOT));
+        }
+        return (path.startsWith("pay.") || path.startsWith("history.") || path.startsWith("ui."))
+                && (value == null || value instanceof Boolean || value instanceof Number);
+    }
+
+    private void inspectWarnings(YamlConfiguration active) {
+        dev.alexisbinh.openeco.command.CommandConfigurator.review(candidate, warnings::add);
+        int retention = candidate.getInt("history.retention-days", -1);
+        int runningRetention = active == null ? retention : active.getInt("history.retention-days", -1);
+        if (retention > 0 && (runningRetention <= 0 || retention < runningRetention)) {
+            warnings.add("history.retention-days will prune transactions older than " + retention
+                    + " days after reload.");
+        }
+        if (candidate.getBoolean("notifications.pay-received.cross-server")
+                && candidate.getInt("cross-server.refresh-interval-seconds") == 0) {
+            warnings.add("Cross-server payment notifications require a positive polling interval.");
+        }
+        for (String path : List.of("ui.dialogs.button-width", "ui.dialogs.button-columns")) {
+            int width = candidate.getInt(path);
+            if (width < 1 || width > (path.endsWith("width") ? 1024 : 9)) {
+                warnings.add(path + " will be clamped to the supported range.");
+            }
+        }
+        var currencies = candidate.getConfigurationSection("currencies.definitions");
+        if (currencies == null || !errors.isEmpty()) return;
+        for (String id : currencies.getKeys(false)) {
+            double rate = candidate.getDouble("pay.per-currency." + id + ".tax-percent",
+                    candidate.getDouble("pay.tax-percent"));
+            if (rate >= 50) {
+                warnings.add("Tax for " + id + (rate == 100 ? " rejects every payment."
+                        : " can consume the entire smallest payment after rounding."));
+            }
+        }
     }
 
     private static Object values(YamlConfiguration config, String path) {

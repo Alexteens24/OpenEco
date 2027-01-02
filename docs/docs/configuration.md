@@ -588,3 +588,22 @@ cross-server:
 ```
 
 See [Production guide](/docs/production) for recommended starting values on live servers.
+
+## Account deletion confirmation
+
+Core `admin.confirm-console-delete` defaults to `false`. Set it to `true` to require the confirmation step from console and RCON as well as in game.
+
+## Optional modules in 1.9
+
+OpenEcoEnhancements reads these settings from its own config. Restart the server after changing which modules are enabled.
+
+- `wallet.enabled` enables the wallet. `wallet.hide-zero-balances` hides balances of zero by default.
+- `pay-preview.enabled` enables payment previews. `pay-rules.enabled` enables the rules viewer.
+- `transactions.enabled` enables filtered history. `transactions.page-size` defaults to 10.
+- `admin-reason.enabled` enables balance adjustments with a reason.
+- `placeholders.enabled` enables the payment placeholders.
+- `alerts.treasury-fallback` enables alerts when intended treasury tax is burned.
+- `alerts.large-transfers.enabled` enables alerts at or above `alerts.large-transfers.threshold`. Override the threshold by currency under `alerts.large-transfers.per-currency`.
+- `alerts.log-to-console` also sends alert summaries to the console. `dialogs.enabled` controls the addon menus.
+
+The optional modules default to disabled. OpenEcoMigrator enables its read-only audit with `currency-audit.enabled` in its own config.

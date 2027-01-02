@@ -45,7 +45,8 @@ public record TransferPreviewResult(
         INVALID_AMOUNT,
         SELF_TRANSFER,
         FROZEN,
-        RECEIVER_BLOCKED
+        RECEIVER_BLOCKED,
+        ZERO_RECEIVED
     }
 
     public boolean isAllowed() {

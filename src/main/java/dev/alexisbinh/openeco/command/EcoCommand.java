@@ -50,6 +50,11 @@ public class EcoCommand implements TabExecutor {
     private final AccountService service;
     private final OpenEcoPlugin plugin;
     private final Messages messages;
+    private final java.util.concurrent.ConcurrentHashMap<Object, DeleteConfirmation> deletions =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record DeleteConfirmation(java.util.UUID token, long expiresAt, Player session, AccountRecord account) {}
+
 
     public EcoCommand(AccountService service, OpenEcoPlugin plugin, Messages messages) {
         this.service = service;
@@ -70,8 +75,11 @@ public class EcoCommand implements TabExecutor {
         String sub = args[0].toLowerCase(Locale.ROOT);
 
         if (sub.equals("config")) {
-            if (!hasSubcommandPermission(sender, sub)) messages.send(sender, "no-permission");
-            else if (args.length != 2 || !args[1].equalsIgnoreCase("check")) sender.sendMessage("/eco config check");
+            boolean diff = args.length == 2 && args[1].equalsIgnoreCase("diff");
+            String permission = "openeco.command.eco.config." + (diff ? "diff" : "check");
+            if (!sender.hasPermission(permission)) messages.send(sender, "no-permission");
+            else if (diff) plugin.describeSettings(sender::sendMessage);
+            else if (args.length != 2 || !args[1].equalsIgnoreCase("check")) sender.sendMessage("/eco config <check|diff>");
             else messages.send(sender, plugin.reviewSettings(false, sender::sendMessage)
                     ? "eco-config-valid" : "eco-config-invalid");
             return true;
@@ -93,6 +101,11 @@ public class EcoCommand implements TabExecutor {
             return handleSupply(sender, command, args);
         }
 
+        if (sub.equals("delete") && plugin != null && (sender instanceof Player
+                || !isAutomationSender(sender) || plugin.getConfig().getBoolean("admin.confirm-console-delete"))) {
+            return confirmDelete(sender, command, args);
+        }
+
         if (args.length >= 2 && SUBCOMMANDS.contains(sub)
                 && sender.hasPermission("openeco.command.eco." + sub)
                 && CommandAccountResolver.deferColdLookup(plugin, service, messages, sender, args[1],
@@ -110,7 +123,7 @@ public class EcoCommand implements TabExecutor {
                 messages.send(sender, "no-permission");
                 return true;
             }
-            if (args.length < 2) {
+            if (args.length != 2) {
                 messages.sendOrDefault(sender, "eco-delete-usage",
                         "<red>Usage: /<command> delete <player>",
                         Placeholder.unparsed("command", command.getName()));
@@ -366,6 +379,99 @@ public class EcoCommand implements TabExecutor {
         return true;
     }
 
+    public void clearPending(java.util.UUID id) {
+        deletions.remove(id);
+    }
+
+    private static boolean isAutomationSender(CommandSender sender) {
+        return sender instanceof ConsoleCommandSender || sender instanceof RemoteConsoleCommandSender;
+    }
+
+    private boolean confirmDelete(CommandSender sender, Command command, String[] args) {
+        String permission = "openeco.command.eco.delete";
+        if (!sender.hasPermission(permission)) {
+            messages.send(sender, "no-permission");
+            return true;
+        }
+        Player player = sender instanceof Player p ? p : null;
+        Object owner = player == null ? sender : player.getUniqueId();
+        long now = System.currentTimeMillis();
+        deletions.values().removeIf(pending -> pending.expiresAt() <= now);
+        if (args.length == 4 && (args[2].equals("confirm") || args[2].equals("cancel"))) {
+            var pending = deletions.get(owner);
+            if (pending == null || pending.session() != player || !pending.token().toString().equals(args[3])
+                    || !pending.account().getLastKnownName().equalsIgnoreCase(args[1]) || !deletions.remove(owner, pending)) {
+                sender.sendMessage("Deletion confirmation expired. Run the delete command again.");
+                return true;
+            }
+            if (args[2].equals("cancel")) {
+                sender.sendMessage("Account deletion cancelled.");
+                return true;
+            }
+            runDeleteAsync(sender, () -> {
+                if (!sender.hasPermission(permission) || player != null && !player.isOnline()) return;
+                var result = service.deleteAccountIfUnchanged(pending.account());
+                dispatchReply(sender, () -> sender.sendMessage(switch (result) {
+                    case DELETED -> "Deleted account " + pending.account().getLastKnownName() + ".";
+                    case CHANGED, NOT_FOUND -> "The account changed. Run the delete command again to review it.";
+                    case PROTECTED -> "This system account is protected.";
+                    case FAILED -> "Account deletion failed.";
+                }), true);
+            });
+            return true;
+        }
+        if (args.length != 2) {
+            messages.sendOrDefault(sender, "eco-delete-usage", "<red>Usage: /<command> delete <player>",
+                    Placeholder.unparsed("command", command.getName()));
+            return true;
+        }
+        runDeleteAsync(sender, () -> {
+            var found = service.findPaymentRecipient(args[1]);
+            if (found.isEmpty() || found.get().isSystemAccount()) {
+                dispatchReply(sender, () -> sender.sendMessage("No deletable account matches that name."), true);
+                return;
+            }
+            var target = found.get().snapshot();
+            int count;
+            try {
+                count = service.countAllTransactions(target.getId());
+            } catch (SQLException failure) {
+                throw new dev.alexisbinh.openeco.api.OpenEcoApiException("Could not read deletion summary", failure);
+            }
+            dispatchReply(sender, () -> {
+                if (!sender.hasPermission(permission) || player != null && !player.isOnline()) return;
+                var token = java.util.UUID.randomUUID();
+                String name = target.getLastKnownName();
+                deletions.put(owner, new DeleteConfirmation(token, System.currentTimeMillis() + 30_000, player, target));
+                sender.sendMessage("Delete " + name + " (" + target.getId() + ")? History entries: " + count);
+                service.getCurrencyIds().stream().sorted().forEach(id ->
+                        sender.sendMessage(id + "  " + service.format(target.getBalance(id), id)));
+                String confirm = CommandRefs.runCommand(plugin, command.getName(), "delete", name, "confirm", token.toString());
+                String cancel = CommandRefs.runCommand(plugin, command.getName(), "delete", name, "cancel", token.toString());
+                if (player == null) {
+                    sender.sendMessage("Confirm within 30 seconds: " + confirm);
+                } else {
+                    sender.sendMessage(net.kyori.adventure.text.Component.text("[Confirm deletion]")
+                            .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand(confirm))
+                            .append(net.kyori.adventure.text.Component.text("  [Cancel]")
+                                    .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand(cancel))));
+                }
+            }, true);
+        });
+        return true;
+    }
+
+    private void runDeleteAsync(CommandSender sender, Runnable work) {
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            try {
+                work.run();
+            } catch (RuntimeException failure) {
+                plugin.getLogger().warning("Account deletion request failed: " + failure.getClass().getSimpleName());
+                dispatchReply(sender, () -> messages.send(sender, "storage-error"), true);
+            }
+        });
+    }
+
     private void runMutation(CommandSender sender, Runnable action) {
         if (plugin == null || !service.isDbAuthoritativeCrossServerEnabled() || !plugin.getServer().isPrimaryThread()) {
             action.run();
@@ -423,7 +529,11 @@ public class EcoCommand implements TabExecutor {
     }
 
     private static boolean hasSubcommandPermission(CommandSender sender, String subcommand) {
-        return sender.hasPermission("openeco.command.eco." + (subcommand.equals("config") ? "config.check" : subcommand));
+        if (subcommand.equals("config")) {
+            return sender.hasPermission("openeco.command.eco.config.check")
+                    || sender.hasPermission("openeco.command.eco.config.diff");
+        }
+        return sender.hasPermission("openeco.command.eco." + subcommand);
     }
 
     @Override
@@ -436,7 +546,9 @@ public class EcoCommand implements TabExecutor {
                     .toList();
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("config"))
-            return hasSubcommandPermission(sender, "config") ? List.of("check") : List.of();
+            return java.util.stream.Stream.of("check", "diff")
+                    .filter(mode -> mode.startsWith(args[1].toLowerCase(Locale.ROOT)))
+                    .filter(mode -> sender.hasPermission("openeco.command.eco.config." + mode)).toList();
         if (args.length == 2) {
             String sub = args[0].toLowerCase(Locale.ROOT);
             if (sub.equals("supply") && hasSubcommandPermission(sender, "supply")) {

@@ -227,7 +227,16 @@ public class PlayerConnectionListener implements Listener {
                 .distinct()
                 .toList());
         player.getScheduler().run(plugin,
-                scheduled -> sendOfflinePaymentSummary(player, entries, total, names), () -> { });
+                scheduled -> {
+                    sendOfflinePaymentSummary(player, entries, total, names);
+                    var services = plugin.getServer().getServicesManager();
+                    var provider = services == null ? null
+                            : services.load(dev.alexisbinh.openeco.api.OfflineHistoryLinkProvider.class);
+                    if (provider != null) {
+                        var link = provider.link(player, since, now);
+                        if (link != null) player.sendMessage(link);
+                    }
+                }, () -> { });
     }
 
     private void sendOfflinePaymentSummary(Player player, List<TransactionEntry> entries, int total,

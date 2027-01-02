@@ -123,3 +123,19 @@ Use `/ecosync` on the Velocity proxy (OpenEco Proxy addon).
 ::: tip Wildcard
 `openeco.admin` is declared in `paper-plugin.yml` with children for all core admin nodes. Grant it to give trusted staff full economy administration access.
 :::
+
+## OpenEco 1.9 additions
+
+| Permission | Default | Use |
+|---|---|---|
+| `openeco.command.eco.config.diff` | Operators | View the proposed core configuration changes. |
+| `openeco.enhancements.wallet` | Everyone | Read your wallet with the core balance permission. |
+| `openeco.enhancements.paypreview` | Everyone | Preview payments with the core pay permission. |
+| `openeco.enhancements.payrules` | Everyone | See effective rules with the core pay permission. |
+| `openeco.enhancements.transactions` | Everyone | Use the filtered history command. Viewing your own entries also requires the core history permission. |
+| `openeco.enhancements.transactions.others` | Operators | View another player's history with the core history-others permission. |
+| `openeco.enhancements.ecoadjust` | Operators | Record an adjustment with the matching core give, take, set or reset permission. |
+| `openeco.enhancements.alerts` | Operators | Receive enabled payment alerts in game. |
+| `openeco.migrator.audit` | Operators | Run the currency audit with the migration admin permission. |
+
+`/paytoggle status` uses `openeco.command.paytoggle`. Confirming account deletion uses `openeco.command.eco.delete`.

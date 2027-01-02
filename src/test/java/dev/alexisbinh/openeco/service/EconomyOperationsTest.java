@@ -91,18 +91,34 @@ class EconomyOperationsTest {
     void cooldownReservationsRespectScopeAndReleaseOnFailure() {
         var clock = new java.util.concurrent.atomic.AtomicLong(1000);
         var cooldown = new PaymentCooldowns(clock::get);
-        assertEquals(0, cooldown.reserve(aliceId, "gems", 3000));
-        assertTrue(cooldown.reserve(aliceId, "gems", 3000) > 0);
-        assertTrue(cooldown.reserve(aliceId, "", 0) > 0);
-        assertEquals(0, cooldown.reserve(aliceId, "coins", 1000));
-        cooldown.finish(aliceId, "coins", 1000, false);
-        cooldown.finish(aliceId, "gems", 3000, true);
+        var gems = cooldown.reserve(aliceId, "gems", 3000);
+        assertEquals(0, gems.waitMillis());
+        assertTrue(cooldown.reserve(aliceId, "gems", 3000).waitMillis() > 0);
+        assertTrue(cooldown.reserve(aliceId, "", 0).waitMillis() > 0);
+        var coins = cooldown.reserve(aliceId, "coins", 1000);
+        assertEquals(0, coins.waitMillis());
+        cooldown.finish(aliceId, "coins", coins, 1000, false);
+        cooldown.finish(aliceId, "gems", gems, 3000, true);
         assertEquals(0, cooldown.remaining(aliceId, "coins"));
         assertEquals(3000, cooldown.remaining(aliceId, ""));
         clock.addAndGet(3000);
-        assertEquals(0, cooldown.reserve(aliceId, "", 500));
-        cooldown.finish(aliceId, "", 500, true);
+        var global = cooldown.reserve(aliceId, "", 500);
+        assertEquals(0, global.waitMillis());
+        cooldown.finish(aliceId, "", global, 500, true);
         assertEquals(500, cooldown.remaining(aliceId, "coins"));
+    }
+
+    @Test
+    void finishingAnOldPaymentKeepsTheNewAccountsReservation() {
+        var cooldown = new PaymentCooldowns(() -> 1000);
+        var old = cooldown.reserve(aliceId, "", 500);
+        cooldown.remove(aliceId);
+        var current = cooldown.reserve(aliceId, "", 500);
+
+        cooldown.finish(aliceId, "", old, 500, false);
+        assertTrue(cooldown.reserve(aliceId, "", 500).waitMillis() > 0);
+        cooldown.finish(aliceId, "", current, 500, true);
+        assertEquals(500, cooldown.remaining(aliceId, ""));
     }
 
     // ── deposit ──────────────────────────────────────────────────────────────
@@ -395,6 +411,24 @@ class EconomyOperationsTest {
     }
 
     @Test
+    void rejectsPayWhenRoundedTaxConsumesThePayment() {
+        config = configWith(50, 60, null, 2);
+        var amount = new BigDecimal("0.01");
+        assertEquals(TransferPreviewResult.Status.ZERO_RECEIVED,
+                ops.previewTransfer(aliceId, bobId, amount).status());
+        assertEquals(PayResult.Status.ZERO_RECEIVED, ops.pay(aliceId, bobId, amount).getStatus());
+        assertTrue(logged.isEmpty());
+        assertTrue(dispatchedEvents.isEmpty());
+        assertEquals(new BigDecimal("10.00"), registry.getLiveRecord(aliceId).getBalance());
+        assertEquals(new BigDecimal("5.00"), registry.getLiveRecord(bobId).getBalance());
+        assertEquals(new BigDecimal("0.01"), ops.pay(aliceId, bobId, new BigDecimal("0.02")).getReceived());
+        config = configWith(100, 60, null, 2);
+        assertEquals(TransferPreviewResult.Status.ZERO_RECEIVED,
+                ops.previewTransfer(aliceId, bobId, BigDecimal.ONE).status());
+        assertEquals(PayResult.Status.ZERO_RECEIVED, ops.pay(aliceId, bobId, BigDecimal.ONE).getStatus());
+    }
+
+    @Test
     void pay_withTaxDeductsTaxFromReceived() {
         config = configWith(10.0, 0, null, 2); // 10% tax
         ops = buildOps(event -> { });
@@ -544,6 +578,24 @@ class EconomyOperationsTest {
     }
 
     @Test
+    void namedPayRejectsRecipientRenamedDuringPayEvent() {
+        ops = buildOps(event -> {
+            if (event instanceof PayEvent) {
+                registry.getLiveRecord(bobId).setLastKnownName("Robert");
+            }
+        });
+
+        PayResult result = ops.pay(aliceId, bobId, config.currencyId(), BigDecimal.ONE, false, "BOB");
+
+        assertEquals(PayResult.Status.ACCOUNT_NOT_FOUND, result.getStatus());
+        assertEquals(0, new BigDecimal("10.00").compareTo(registry.getLiveRecord(aliceId).getBalance()));
+        assertEquals(0, new BigDecimal("5.00").compareTo(registry.getLiveRecord(bobId).getBalance()));
+        assertTrue(logged.isEmpty());
+        assertEquals(List.of(PayEvent.class), dispatchedEvents.stream().map(Event::getClass).toList());
+        assertTrue(ops.pay(aliceId, bobId, BigDecimal.ONE).isSuccess());
+    }
+
+    @Test
     void pay_balanceLimitPreventsRecipientFromExceeding() {
         config = configWith(0.0, 0, new BigDecimal("6.00"), 2);
         ops = buildOps(event -> { });
@@ -561,8 +613,8 @@ class EconomyOperationsTest {
     void pay_cooldownBlocksPayBeforeCooldownExpires() {
         config = configWith(0.0, 60, null, 2); // 60 second cooldown
         PaymentCooldowns cooldownMap = new PaymentCooldowns(System::currentTimeMillis);
-        cooldownMap.reserve(aliceId, "", 60000);
-        cooldownMap.finish(aliceId, "", 60000, true); // just paid now
+        var reservation = cooldownMap.reserve(aliceId, "", 60000);
+        cooldownMap.finish(aliceId, "", reservation, 60000, true); // just paid now
         ops = new EconomyOperations(registry, () -> config, cooldownMap, logged::add, event -> { }, ignored -> { }, registry::acquireLease);
 
         PayResult result = ops.pay(aliceId, bobId, new BigDecimal("1.00"));
@@ -652,8 +704,8 @@ class EconomyOperationsTest {
     void previewTransfer_reportsCooldownBeforeMutation() {
         config = configWith(0.0, 60, null, 2);
         PaymentCooldowns cooldownMap = new PaymentCooldowns(System::currentTimeMillis);
-        cooldownMap.reserve(aliceId, "", 60000);
-        cooldownMap.finish(aliceId, "", 60000, true);
+        var reservation = cooldownMap.reserve(aliceId, "", 60000);
+        cooldownMap.finish(aliceId, "", reservation, 60000, true);
         ops = new EconomyOperations(registry, () -> config, cooldownMap, logged::add, event -> { }, ignored -> { }, registry::acquireLease);
 
         TransferPreviewResult result = ops.previewTransfer(aliceId, bobId, new BigDecimal("1.00"));
@@ -783,8 +835,8 @@ class EconomyOperationsTest {
     void directTransfer_bypassesPayTaxAndCooldown() {
         config = configWith(10.0, 60, null, 2, 0.10);
         PaymentCooldowns cooldownMap = new PaymentCooldowns(System::currentTimeMillis);
-        cooldownMap.reserve(aliceId, "", 60000);
-        cooldownMap.finish(aliceId, "", 60000, true);
+        var reservation = cooldownMap.reserve(aliceId, "", 60000);
+        cooldownMap.finish(aliceId, "", reservation, 60000, true);
         ops = new EconomyOperations(registry, () -> config, cooldownMap, logged::add, event -> { }, ignored -> { }, registry::acquireLease);
 
         DirectTransferResult result = ops.directTransfer(aliceId, bobId, new BigDecimal("0.05"));

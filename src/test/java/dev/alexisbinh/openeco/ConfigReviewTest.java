@@ -53,4 +53,27 @@ class ConfigReviewTest {
             assertEquals(bad, Files.readString(file));
         }
     }
+    @Test void diffShowsLiveAndRestartChangesWithoutSecrets() throws Exception {
+        Path file = dir.resolve("config.yml");
+        String original = Files.readString(Path.of("src/main/resources/config.yml"));
+        var defaults = new YamlConfiguration();
+        defaults.loadFromString(original);
+        Files.writeString(file, original);
+        var active = ConfigReview.read(file.toFile(), defaults, null).candidate;
+        var next = new YamlConfiguration();
+        next.loadFromString(original);
+        next.set("storage.mysql.password", "never-show-this");
+        next.set("pay.tax-percent", 5);
+        next.set("history.retention-days", 7);
+        next.set("commands.pay.name", "balance");
+        next.save(file.toFile());
+        var review = ConfigReview.read(file.toFile(), defaults, active);
+        assertTrue(review.errors.isEmpty(), review.errors.toString());
+        assertTrue(review.changes.contains("Live change · pay.tax-percent  0.0 → 5"));
+        assertTrue(review.changes.contains("Restart required · storage.mysql.password"));
+        assertFalse(review.changes.toString().contains("never-show-this"));
+        assertTrue(review.warnings.stream().anyMatch(warning -> warning.contains("prune")));
+        assertTrue(review.warnings.stream().anyMatch(warning -> warning.contains("shared")));
+        assertEquals("never-show-this", YamlConfiguration.loadConfiguration(file.toFile()).getString("storage.mysql.password"));
+    }
 }

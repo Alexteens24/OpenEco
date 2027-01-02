@@ -27,6 +27,8 @@ import dev.alexisbinh.openeco.storage.AccountRepository;
 import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.AccountStateOutcome;
 import dev.alexisbinh.openeco.storage.AtomicEconomyOperations.Status;
 
+import org.jetbrains.annotations.Nullable;
+
 import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.util.HashMap;
@@ -394,11 +396,12 @@ final class AccountLifecycleManager {
     }
 
     AccountService.DeleteAccountStatus deleteAccountDetailed(UUID id) {
-        return deleteAccountDetailed(id, false);
+        return deleteAccountDetailed(id, null);
     }
 
-    private AccountService.DeleteAccountStatus deleteAccountDetailed(UUID id, boolean allowSystemAccount) {
+    AccountService.DeleteAccountStatus deleteAccountDetailed(UUID id, @Nullable AccountRecord expected) {
         AccountDeleteEvent event;
+        boolean allowSystemAccount = false;
 
         synchronized (lifecycleLock) {
             AccountRecord record = accountLoader.getOrLoadLiveRecord(id);
@@ -425,7 +428,7 @@ final class AccountLifecycleManager {
         if (dbAuthoritativeSupplier.getAsBoolean()) {
             AccountStateOutcome outcome;
             try {
-                outcome = repository.executeDelete(id, allowSystemAccount);
+                outcome = repository.executeDelete(id, allowSystemAccount, expected);
             } catch (SQLException e) {
                 log.severe("Failed to delete account " + id + ": " + e.getMessage());
                 return AccountService.DeleteAccountStatus.FAILED;
@@ -434,6 +437,7 @@ final class AccountLifecycleManager {
                 return switch (outcome.status()) {
                     case ACCOUNT_NOT_FOUND -> AccountService.DeleteAccountStatus.NOT_FOUND;
                     case PROTECTED -> AccountService.DeleteAccountStatus.PROTECTED;
+                    case CONFLICT -> AccountService.DeleteAccountStatus.CHANGED;
                     default -> AccountService.DeleteAccountStatus.FAILED;
                 };
             }
@@ -462,8 +466,6 @@ final class AccountLifecycleManager {
                 if (record == null) {
                     return AccountService.DeleteAccountStatus.NOT_FOUND;
                 }
-                Map<String, Long> previousPayTime;
-
                 synchronized (accountIdentityLock) {
                     synchronized (record) {
                         if (!accountRegistry.isLive(id, record)) {
@@ -472,24 +474,31 @@ final class AccountLifecycleManager {
                         if (record.isSystemAccount() && !allowSystemAccount) {
                             return AccountService.DeleteAccountStatus.PROTECTED;
                         }
+                        if (expected != null && (record.getCreatedAt() != expected.getCreatedAt()
+                                || !record.getLastKnownName().equals(expected.getLastKnownName())
+                                || record.isFrozen() != expected.isFrozen()
+                                || record.isPayBlocked() != expected.isPayBlocked()
+                                || !record.getBalancesSnapshot().equals(expected.getBalancesSnapshot()))) {
+                            return AccountService.DeleteAccountStatus.CHANGED;
+                        }
                         if (!accountRegistry.remove(id, record)) {
                             return AccountService.DeleteAccountStatus.FAILED;
                         }
-                        previousPayTime = cooldowns.remove(id);
                     }
 
                     if (!transactionHistoryService.waitForDrain()) {
-                        restoreDeletedAccount(id, record, previousPayTime);
+                        restoreDeletedAccount(record);
                         return AccountService.DeleteAccountStatus.FAILED;
                     }
 
                     try {
                         repository.delete(id);
                     } catch (SQLException e) {
-                        restoreDeletedAccount(id, record, previousPayTime);
+                        restoreDeletedAccount(record);
                         log.severe("Failed to delete account " + id + ": " + e.getMessage());
                         return AccountService.DeleteAccountStatus.FAILED;
                     }
+                    cooldowns.remove(id);
                     accountIdentityVersion.incrementAndGet();
                 }
                 leaderboardDirtyMarker.run();
@@ -517,13 +526,8 @@ final class AccountLifecycleManager {
         }
     }
 
-    private void restoreDeletedAccount(UUID id, AccountRecord record, Map<String, Long> previousPayTime) {
+    private void restoreDeletedAccount(AccountRecord record) {
         accountRegistry.restore(record);
-        if (previousPayTime != null) {
-            cooldowns.restore(id, previousPayTime);
-        } else {
-            cooldowns.remove(id);
-        }
         leaderboardDirtyMarker.run();
     }
 

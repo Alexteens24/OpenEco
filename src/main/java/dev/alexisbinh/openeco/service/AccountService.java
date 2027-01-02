@@ -80,7 +80,8 @@ public class AccountService {
         DELETED,
         NOT_FOUND,
         FAILED,
-        PROTECTED
+        PROTECTED,
+        CHANGED
     }
 
     public enum LoginAccountStatus {
@@ -526,6 +527,23 @@ public class AccountService {
         return lifecycleManager.deleteAccountDetailed(id);
     }
 
+    public DeleteAccountStatus deleteAccountIfUnchanged(AccountRecord expected) {
+        return lifecycleManager.deleteAccountDetailed(expected.getId(), expected);
+    }
+
+    private final java.util.concurrent.atomic.AtomicBoolean auditRunning = new java.util.concurrent.atomic.AtomicBoolean();
+
+    public dev.alexisbinh.openeco.api.CurrencyAuditReport auditCurrencyIds(String oldId, String newId) {
+        if (!auditRunning.compareAndSet(false, true)) throw new IllegalStateException("A currency audit is already running.");
+        try {
+            return repository.auditCurrencyIds(oldId, newId);
+        } catch (SQLException error) {
+            throw new OpenEcoApiException("Unable to inspect stored currency ids", error);
+        } finally {
+            auditRunning.set(false);
+        }
+    }
+
     public Map<UUID, String> getUUIDNameMap() {
         if (!lazyAccountMode) return accountRegistry.getUUIDNameMap();
         try {
@@ -623,6 +641,25 @@ public class AccountService {
         return economyOperations.canWithdraw(id, currencyId, amount);
     }
 
+    public EconomyOperationResponse adjustBalance(dev.alexisbinh.openeco.api.BalanceAdjustment request,
+                                                   @Nullable String expectedName) {
+        UUID id = request.accountId();
+        String currency = request.currencyId();
+        if (expectedName != null && findPaymentRecipient(expectedName)
+                .filter(record -> record.getId().equals(id)).isEmpty()) {
+            return new EconomyOperationResponse(BigDecimal.ZERO, BigDecimal.ZERO,
+                    EconomyOperationResponse.ResponseType.FAILURE,
+                    EconomyOperationResponse.FailureReason.ACCOUNT_NOT_FOUND, "Account name changed");
+        }
+        var metadata = request.metadata();
+        return switch (request.operation()) {
+            case GIVE -> economyOperations.deposit(id, currency, request.amount(), metadata.source(), metadata.note(), expectedName);
+            case TAKE -> economyOperations.withdraw(id, currency, request.amount(), metadata.source(), metadata.note(), expectedName);
+            case SET -> economyOperations.set(id, currency, request.amount(), metadata.source(), metadata.note(), expectedName);
+            case RESET -> economyOperations.reset(id, currency, metadata.source(), metadata.note(), expectedName);
+        };
+    }
+
     public EconomyOperationResponse deposit(UUID id, BigDecimal amount) {
         return deposit(id, config.currencyId(), amount);
     }
@@ -711,14 +748,19 @@ public class AccountService {
                 recipient.getLastKnownName());
     }
 
+    public long getPayCooldownRemaining(UUID accountId, String currencyId) {
+        var settings = config;
+        var currency = settings.currencies().get(currencyId);
+        return cooldowns.remaining(accountId, settings.rules(currency.id()).separateCooldown() ? currency.id() : "");
+    }
+
     public PaymentRules getPaymentRules(String currencyId) {
         return config.rules(currencyId);
     }
 
-    public PayResult payNamedRecipient(UUID fromId, AccountRecord recipient, String currencyId,
+    public PayResult payNamedRecipient(UUID fromId, UUID recipientId, String recipientName, String currencyId,
                                        BigDecimal amount, boolean bypassPayToggle, PaymentRules expected) {
-        return economyOperations.pay(fromId, recipient.getId(), currencyId, amount, bypassPayToggle,
-                recipient.getLastKnownName(), expected);
+        return economyOperations.pay(fromId, recipientId, currencyId, amount, bypassPayToggle, recipientName, expected);
     }
 
     /** Atomic peer transfer without pay cooldown, tax, or cancellable pay events. */
@@ -811,6 +853,16 @@ public class AccountService {
     public int countReceivedPayments(UUID playerId, long sinceMs) throws SQLException {
         return transactionHistoryService.countTransactions(
                 playerId, TransactionType.PAY_RECEIVED, sinceMs, Long.MAX_VALUE, null);
+    }
+
+    public List<TransactionEntry> getTransactionsAllCurrencies(UUID id, int page, int pageSize,
+            @Nullable TransactionType type, long fromMs, long toMs) throws SQLException {
+        return transactionHistoryService.getTransactions(id, page, pageSize, type, fromMs, toMs, null);
+    }
+
+    public int countTransactionsAllCurrencies(UUID id, @Nullable TransactionType type, long fromMs, long toMs)
+            throws SQLException {
+        return transactionHistoryService.countTransactions(id, type, fromMs, toMs, null);
     }
 
     public int countAllTransactions(UUID playerId) throws SQLException {
@@ -1248,6 +1300,11 @@ public class AccountService {
      *
      * @return the number of cached records updated
      */
+    private final PollFailureTracker versionPollFailures = new PollFailureTracker(
+            "cross-server account version poll", System::currentTimeMillis);
+    private final PollFailureTracker accountReloadFailures = new PollFailureTracker(
+            "cross-server account reload", System::currentTimeMillis);
+
     public int refreshOnlineAccountsFromStorage() {
         if (!isDbAuthoritativeCrossServerEnabled() || !onlineAccountRefreshRunning.compareAndSet(false, true)) {
             return 0;
@@ -1263,8 +1320,9 @@ public class AccountService {
             Map<UUID, Long> dbVersions;
             try {
                 dbVersions = repository.loadVersions(candidates);
+                versionPollFailures.recovered(log);
             } catch (SQLException e) {
-                log.warning("Failed to poll cross-server account versions: " + e.getMessage());
+                versionPollFailures.failed(log, e);
                 return 0;
             }
 
@@ -1291,8 +1349,9 @@ public class AccountService {
             List<AccountRecord> refreshed;
             try {
                 refreshed = repository.loadAccounts(staleIds);
+                accountReloadFailures.recovered(log);
             } catch (SQLException e) {
-                log.warning("Failed to refresh stale cross-server accounts: " + e.getMessage());
+                accountReloadFailures.failed(log, e);
                 return 0;
             }
             int updated = 0;

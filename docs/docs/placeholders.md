@@ -66,3 +66,17 @@ Leaderboard placeholders use the same background-refreshed snapshots as `/baltop
 ::: tip Reload
 Placeholder formatting follows the current currency definitions. After changing `currencies.*`, run `/eco reload` or restart so display names and decimal digits stay in sync.
 :::
+
+
+## Optional payment placeholders
+
+Enable `placeholders.enabled` in OpenEcoEnhancements. The placeholders use the existing `openeco` expansion.
+
+| Placeholder | Value |
+|---|---|
+| `%openeco_pay_accepting%` | Whether the target's pay toggle accepts incoming payments. A cold lookup may initially return blank. |
+| `%openeco_pay_tax_gems%` | Effective tax percentage for gems. |
+| `%openeco_pay_max_gems%` | Payment limit for gems. A value of 0 means unlimited. |
+| `%openeco_pay_cooldown_remaining%` | Seconds remaining for the current backend, rounded up. |
+
+The three numeric placeholders accept a currency suffix. Without one, they use the default currency.

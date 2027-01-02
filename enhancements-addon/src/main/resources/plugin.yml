@@ -40,3 +40,17 @@ permissions:
   openeco.enhancements.exchange:
     description: Use the /exchange command to swap currencies
     default: true
+  openeco.enhancements.wallet:
+    default: true
+  openeco.enhancements.paypreview:
+    default: true
+  openeco.enhancements.payrules:
+    default: true
+  openeco.enhancements.transactions:
+    default: true
+  openeco.enhancements.ecoadjust:
+    default: op
+  openeco.enhancements.alerts:
+    default: op
+  openeco.enhancements.transactions.others:
+    default: op

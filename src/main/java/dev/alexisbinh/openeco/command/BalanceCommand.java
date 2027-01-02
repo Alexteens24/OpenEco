@@ -191,7 +191,7 @@ public class BalanceCommand implements TabExecutor {
 
     private void sendSelfBalanceReply(Player player, BigDecimal balance, String currencyId) {
         String bal = service.format(balance, currencyId);
-        if (uiRouter != null && uiRouter.showBalance(player, selfPanel(player, bal))) {
+        if (uiRouter != null && uiRouter.showBalance(player, selfPanel(player, bal, currencyId))) {
             return;
         }
         messages.send(player, "balance-self", Placeholder.unparsed("balance", bal));
@@ -213,11 +213,11 @@ public class BalanceCommand implements TabExecutor {
         plugin.getServer().getGlobalRegionScheduler().run(plugin, task -> reply.run());
     }
 
-    private BalancePanel selfPanel(Player player, String bal) {
+    private BalancePanel selfPanel(Player player, String bal, String currencyId) {
         return new BalancePanel(
                 messages.getOrDefault("dialog-balance-title", "<gold><bold>Balance</bold></gold>"),
                 messages.get("balance-self", Placeholder.unparsed("balance", bal)),
-                shortcuts(player),
+                shortcuts(player, currencyId),
                 closeButton());
     }
 
@@ -241,22 +241,24 @@ public class BalanceCommand implements TabExecutor {
                 null);
     }
 
-    private List<NavButton> shortcuts(Player player) {
+    private List<NavButton> shortcuts(Player player, String currencyId) {
         if (plugin == null || (uiRouter != null && !uiRouter.settings().balanceShortcuts())) {
             return List.of();
         }
+        String canonical = service.getCanonicalCurrencyId(currencyId);
+        String id = canonical == null ? currencyId : canonical;
         List<NavButton> buttons = new ArrayList<>(2);
         if (player.hasPermission("openeco.command.history") && CommandRefs.commandEnabled(plugin, "history")) {
             buttons.add(new NavButton(
                     messages.getOrDefault("dialog-history-shortcut", "<yellow>History"),
                     messages.getOrNull("dialog-history-shortcut-tooltip"),
-                    CommandRefs.runCommand(plugin, CommandRefs.commandName(plugin, "history"))));
+                    CommandRefs.runCommand(plugin, CommandRefs.commandName(plugin, "history"), "self", "1", id)));
         }
         if (player.hasPermission("openeco.command.baltop") && CommandRefs.commandEnabled(plugin, "baltop")) {
             buttons.add(new NavButton(
                     messages.getOrDefault("dialog-baltop-shortcut", "<yellow>Top Balances"),
                     messages.getOrNull("dialog-baltop-shortcut-tooltip"),
-                    CommandRefs.runCommand(plugin, CommandRefs.commandName(plugin, "baltop"))));
+                    CommandRefs.runCommand(plugin, CommandRefs.commandName(plugin, "baltop"), "1", id)));
         }
         return buttons;
     }

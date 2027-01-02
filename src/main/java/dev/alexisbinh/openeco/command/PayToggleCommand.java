@@ -34,7 +34,7 @@ import java.util.Optional;
 
 public class PayToggleCommand implements TabExecutor {
 
-    private static final List<String> MODE_SUGGESTIONS = List.of("on", "off");
+    private static final List<String> MODE_SUGGESTIONS = List.of("on", "off", "status");
 
     private final @Nullable JavaPlugin plugin;
     private final AccountService service;
@@ -69,6 +69,33 @@ public class PayToggleCommand implements TabExecutor {
         Boolean explicitBlocked = null;
         if (args.length == 1) {
             String mode = args[0].toLowerCase(Locale.ROOT);
+            if (mode.equals("status")) {
+                Runnable read = () -> {
+                    var account = service.isDbAuthoritativeCrossServerEnabled()
+                            ? service.refreshAccountFromStorage(player.getUniqueId())
+                            : service.getAccount(player.getUniqueId());
+                    Runnable reply = () -> {
+                        if (account.isEmpty()) {
+                            messages.send(player, "account-not-found", Placeholder.unparsed("player", player.getName()));
+                        } else if (account.get().isPayBlocked()) {
+                            messages.sendOrDefault(player, "paytoggle-status-blocked", "<yellow>Incoming payments are blocked.");
+                        } else {
+                            messages.sendOrDefault(player, "paytoggle-status-accepting", "<green>Incoming payments are accepted.");
+                        }
+                    };
+                    if (plugin == null) reply.run();
+                    else player.getScheduler().run(plugin, task -> reply.run(), () -> {});
+                };
+                if (plugin == null) read.run();
+                else plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+                    try {
+                        read.run();
+                    } catch (RuntimeException failure) {
+                        player.getScheduler().run(plugin, response -> messages.send(player, "storage-error"), () -> {});
+                    }
+                });
+                return true;
+            }
             if (mode.equals("on")) {
                 explicitBlocked = false;
             } else if (mode.equals("off")) {
@@ -110,7 +137,7 @@ public class PayToggleCommand implements TabExecutor {
 
     private void sendUsage(CommandSender sender, Command command) {
         messages.sendOrDefault(sender, "paytoggle-usage",
-                "<red>Usage: /<command> [on|off]",
+                "<red>Usage: /<command> [on|off|status]",
                 Placeholder.unparsed("command", command.getName()));
     }
 

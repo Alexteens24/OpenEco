@@ -186,6 +186,10 @@ number-format:
   # Maximum decimal digits shown in short format (0-4).
   short-decimal-digits: 1
 
+admin:
+  # Require a confirmation when console or RCON deletes an account.
+  confirm-console-delete: false
+
 history:
   # Must be greater than 0
   page-size: 10
@@ -313,8 +317,10 @@ messages:
   unknown-currency: "<red>The selected currency is not available right now."
   pay-balance-limit: "<red><player> has reached the maximum balance and cannot receive more money."
   pay-receiver-blocked: "<red><player> is not accepting incoming payments right now."
+  pay-confirm-cancelled: "<yellow>Payment cancelled."
   pay-confirm-expired: "<red>This confirmation is no longer valid. Run /pay again."
   pay-disabled: "<red>Payments are disabled for this currency."
+  pay-zero-received: "<red>Tax would leave the recipient with nothing. Increase the amount or contact an administrator."
   pay-too-high: "<red>This payment exceeds the maximum amount."
   pay-too-low: "<red>Minimum payment amount is <yellow><min><red>."
   pay-cancelled: "<red>The payment was cancelled by a plugin."
@@ -330,8 +336,10 @@ messages:
   pay-tax: "<gray>(Tax deducted: <yellow><tax><gray>)"
   pay-received: "<green>You received <yellow><amount> <green>from <yellow><player><green>."
   pay-cooldown: "<red>Please wait <yellow><seconds>s <red>before paying again."
-  pay-confirm-required: "<yellow>Send <white><amount> <yellow>to <white><player><yellow>? They receive <white><received><yellow>. <confirm> <gray>(or run the command again within <seconds>s)"
-  paytoggle-usage: "<red>Usage: /<command> [on|off]"
+  pay-confirm-required: "<yellow>Send <white><amount> <yellow>to <white><player><yellow>? They receive <white><received><yellow>. <confirm> <cancel> <gray>(or run the command again within <seconds>s)"
+  paytoggle-usage: "<red>Usage: /<command> [on|off|status]"
+  paytoggle-status-accepting: "<green>Incoming payments are accepted."
+  paytoggle-status-blocked: "<yellow>Incoming payments are blocked."
   paytoggle-enabled: "<green>You are now accepting incoming /pay payments."
   paytoggle-disabled: "<yellow>You are now blocking incoming /pay payments."
 

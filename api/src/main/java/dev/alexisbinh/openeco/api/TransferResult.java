@@ -34,7 +34,8 @@ public record TransferResult(Status status, BigDecimal sent, BigDecimal received
         INVALID_AMOUNT,
         SELF_TRANSFER,
         FROZEN,
-        RECEIVER_BLOCKED
+        RECEIVER_BLOCKED,
+        ZERO_RECEIVED
     }
 
     public boolean isSuccess() {

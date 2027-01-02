@@ -247,6 +247,36 @@ class CrossServerDbAuthoritativeIntegrationTest {
     }
 
     @Test
+    void roundedTaxCannotConsumeAnEntireIntegerPayment() throws Exception {
+        var config = dbAuthoritativeConfig(true);
+        config.set("pay.per-currency.gems.tax-percent", 50);
+        config.set("pay.per-currency.gems.cooldown-seconds", 60);
+        var repository = new JdbcAccountRepository(DatabaseDialect.H2, tempDir.toString(), "net-zero");
+        var service = new AccountService(repository, Logger.getAnonymousLogger(), "net-zero", config, event -> {});
+        try {
+            assertTrue(service.ensureTreasuryAccount());
+            UUID sender = UUID.randomUUID();
+            UUID recipient = UUID.randomUUID();
+            service.createAccountDetailed(sender, "Sender");
+            service.createAccountDetailed(recipient, "Recipient");
+            assertTrue(service.deposit(sender, "gems", BigDecimal.TEN).transactionSuccess());
+            var api = new OpenEcoApiImpl(service);
+            int rows = repository.countTransactions();
+            assertEquals("ZERO_RECEIVED", api.previewTransfer(sender, recipient, "gems", BigDecimal.ONE).status().name());
+            assertEquals("ZERO_RECEIVED", api.transfer(sender, recipient, "gems", BigDecimal.ONE).status().name());
+            assertEquals(rows, repository.countTransactions());
+            assertEquals(0, BigDecimal.TEN.compareTo(service.getBalance(sender, "gems")));
+            var valid = api.transfer(sender, recipient, "gems", BigDecimal.TWO);
+            assertTrue(valid.isSuccess());
+            assertEquals(0, BigDecimal.ONE.compareTo(valid.received()));
+            assertEquals(0, BigDecimal.ONE.compareTo(service.getTreasuryBalance("gems")));
+        } finally {
+            service.shutdown();
+            repository.close();
+        }
+    }
+
+    @Test
     void perCurrencyTreasuryAndConcurrentCooldown() throws Exception {
         var config = dbAuthoritativeConfig(false);
         config.set("pay.cooldown-scope", "per-currency");

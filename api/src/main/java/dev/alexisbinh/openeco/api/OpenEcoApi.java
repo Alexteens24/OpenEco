@@ -33,6 +33,63 @@ import java.util.UUID;
  */
 public interface OpenEcoApi {
 
+    /** Empty when the account is missing. Keys are canonical configured currency ids. */
+    default Optional<Map<String, BigDecimal>> getBalances(UUID accountId) {
+        throw new UnsupportedOperationException("Balance snapshots are unavailable");
+    }
+
+    /** The active namespaced label, without a leading slash, if the core command is enabled. */
+    default Optional<String> getCommandInfo(String commandId) {
+        throw new UnsupportedOperationException("Command information is unavailable");
+    }
+
+    default PaymentRulesSnapshot getPaymentRules(String currencyId) {
+        throw new UnsupportedOperationException("Per-currency payment rules are unavailable");
+    }
+
+    default Optional<Boolean> isPayBlocked(UUID accountId) {
+        throw new UnsupportedOperationException("Payment preference is unavailable");
+    }
+
+    /** Remaining milliseconds on this backend. */
+    default long getPayCooldownRemaining(UUID accountId, String currencyId) {
+        throw new UnsupportedOperationException("Payment cooldown is unavailable");
+    }
+
+    /** Preview the command input without creating a pending confirmation. */
+    default PaymentPreviewSnapshot previewPayment(UUID fromId, String recipient, String rawAmount,
+                                                   String currencyId, boolean bypassPayToggle) {
+        throw new UnsupportedOperationException("Named payment preview is unavailable");
+    }
+
+    default HistoryPage getHistoryAllCurrencies(UUID accountId, int page, int pageSize, HistoryFilter filter) {
+        throw new UnsupportedOperationException("Multi-currency history is unavailable");
+    }
+
+    default BalanceChangeResult adjustBalance(BalanceAdjustment adjustment) {
+        throw new UnsupportedOperationException("Balance adjustment metadata is unavailable");
+    }
+
+    default BalanceChangeResult adjustBalance(BalanceAdjustment adjustment, String expectedName) {
+        throw new UnsupportedOperationException("Named balance adjustment is unavailable");
+    }
+
+    /** Parse currency command input with the active numeric suffixes. */
+    default BigDecimal parseAmount(String input, boolean allowZero) {
+        throw new UnsupportedOperationException("Amount parsing is unavailable");
+    }
+
+    default CurrencyAuditReport auditCurrencyIds(String oldId, String newId) {
+        throw new UnsupportedOperationException("Currency audit is unavailable");
+    }
+
+    /** Resolve a bounded set of account ids without scanning the account registry. */
+    default Map<UUID, String> getAccountNames(java.util.Collection<UUID> accountIds) {
+        var names = new java.util.HashMap<UUID, String>();
+        for (UUID id : accountIds) getAccount(id).ifPresent(account -> names.put(id, account.lastKnownName()));
+        return Map.copyOf(names);
+    }
+
     boolean hasAccount(UUID accountId);
 
     Optional<AccountSnapshot> getAccount(UUID accountId);

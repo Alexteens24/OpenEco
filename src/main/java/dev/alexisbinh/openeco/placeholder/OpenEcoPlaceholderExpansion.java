@@ -35,9 +35,17 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
     private final String version;
     private final PlaceholderSnapshotCache snapshots = new PlaceholderSnapshotCache(10_000);
 
+    private final java.util.function.Supplier<dev.alexisbinh.openeco.api.PaymentPlaceholderProvider> payPlaceholders;
+
     public OpenEcoPlaceholderExpansion(AccountService service, String version) {
+        this(service, version, () -> null);
+    }
+
+    public OpenEcoPlaceholderExpansion(AccountService service, String version,
+            java.util.function.Supplier<dev.alexisbinh.openeco.api.PaymentPlaceholderProvider> payPlaceholders) {
         this.service = service;
         this.version = version;
+        this.payPlaceholders = payPlaceholders;
     }
 
     @Override
@@ -54,6 +62,15 @@ public class OpenEcoPlaceholderExpansion extends PlaceholderExpansion {
 
     @Override
     public @Nullable String onRequest(OfflinePlayer player, @NotNull String params) {
+        if (params.startsWith("pay_")) {
+            var provider = payPlaceholders.get();
+            if (provider == null) return null;
+            try {
+                return provider.resolve(player == null ? null : player.getUniqueId(), params);
+            } catch (RuntimeException failure) {
+                return "";
+            }
+        }
         if (params.equals("balance") || params.startsWith("balance_")) {
             return player == null ? "" : resolveBalance(player.getUniqueId(), params);
         }

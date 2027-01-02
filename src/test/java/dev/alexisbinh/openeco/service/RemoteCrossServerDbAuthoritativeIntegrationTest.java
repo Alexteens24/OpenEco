@@ -177,6 +177,28 @@ class RemoteCrossServerDbAuthoritativeIntegrationTest {
             assertFalse(serverB.deposit(target, "openeco", new BigDecimal("5.00")).transactionSuccess(),
                     dialect.name() + " deleted account cannot be resurrected");
             assertTrue(repoA.loadAccount(target).isEmpty(), dialect.name() + " still deleted");
+            var api = new dev.alexisbinh.openeco.api.OpenEcoApiImpl(serverA);
+            UUID auditPlayer = UUID.randomUUID();
+            assertTrue(api.createAccount(auditPlayer, "AuditPlayer").isSuccess());
+            var expected = repoA.loadAccount(auditPlayer).orElseThrow();
+            var adjustment = new dev.alexisbinh.openeco.api.BalanceAdjustment(
+                    dev.alexisbinh.openeco.api.BalanceAdjustment.Operation.GIVE, auditPlayer, "gems", BigDecimal.ONE,
+                    new dev.alexisbinh.openeco.api.TransactionMetadata("admin:Test", "dialect audit"));
+            assertTrue(api.adjustBalance(adjustment, "AuditPlayer").isSuccess());
+            assertEquals(AccountService.DeleteAccountStatus.CHANGED, serverB.deleteAccountIfUnchanged(expected));
+            assertEquals("dialect audit", api.getHistoryAllCurrencies(auditPlayer, 1, 10, null).entries().getFirst().note());
+            try (var conn = dsA.getConnection();
+                 var update = conn.prepareStatement("""
+                         UPDATE account_balances SET normalized_currency_id = 'GEMS '
+                         WHERE account_id = ? AND currency_id = 'gems'
+                         """)) {
+                update.setString(1, auditPlayer.toString());
+                assertEquals(1, update.executeUpdate());
+            }
+            var audit = api.auditCurrencyIds("openeco", "gems");
+            assertTrue(audit.newCurrency().balanceRows() > 0);
+            assertEquals(1, audit.newCurrency().nonCanonicalBalanceRows());
+            assertEquals(audit.conflictingAccounts(), audit.conflictSample().size());
         } finally {
             pool.shutdownNow();
             serverA.shutdown();

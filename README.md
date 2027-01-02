@@ -103,3 +103,7 @@ To build every addon artifact:
 ## License
 
 This project is licensed under the Apache License 2.0. See [LICENSE](LICENSE).
+
+## OpenEco 1.9 addon modules
+
+OpenEcoEnhancements offers optional wallets, payment previews, rule summaries, filtered history, balance adjustments with reasons, payment placeholders and alerts. OpenEcoMigrator offers a read-only currency audit. See the [command guide](docs/docs/commands.md) and [configuration reference](docs/docs/configuration.md).

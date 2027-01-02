@@ -23,3 +23,7 @@ authors:
 
 depend:
   - openeco
+
+permissions:
+  openeco.migrator.audit:
+    default: op

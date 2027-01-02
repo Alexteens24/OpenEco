@@ -141,3 +141,10 @@ Deleting a currency from `currencies.definitions` stops OpenEco from creating it
 2. Move storage with `/openecomigrate sqlitetomysql` if you need a shared remote database.
 3. Switch Vault to OpenEco and remove the old economy plugin.
 4. Verify balances, history, and Vault-dependent plugins before reopening.
+
+
+## Audit currency data before maintenance
+
+Enable `currency-audit.enabled` in OpenEcoMigrator, then run `/currencyaudit old_id new_id`. The report counts persisted balances and history by ID, shows a bounded sample of accounts that have both IDs and flags history from before currency IDs were recorded. Either ID can be absent from the current configuration. Pending in-memory changes may be absent from the report.
+
+Use the output to plan a backup, resolve conflicts and compare totals after the maintenance procedure above. The audit performs read-only queries.
